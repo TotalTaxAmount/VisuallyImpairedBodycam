@@ -1,40 +1,18 @@
-"""Volume dial: calibration interpolation, log curve, hysteresis, settle timing (FR-44, FR-45).
-
-What is a test file?
-    pytest runs every function whose name starts with ``test_``. Each one checks one
-    behavior and fails loudly if it is wrong.
-
-What is being tested here?
-    The volume knob is a potentiometer read through an MCP3002 analog-to-digital chip,
-    which gives a "raw count" (an integer). ``slr/device/volume_dial.py`` turns that
-    noisy count into a volume level 0..10 and an audio gain:
-      * ``VolumeCurve``  maps raw count -> dial position 0.0..1.0 using three calibration
-        points (min, middle, max) recorded with `slr device calibrate-volume`.
-      * ``level_from_position`` turns the position into a whole level 0..10, with
-        hysteresis so a knob sitting right on a boundary does not flicker 5 / 6 / 5 / 6.
-      * ``VolumeFilter`` adds a median filter (rejects single bad readings) and a
-        "settle" delay so "Volume 7" is only announced after the knob stops moving.
-      * ``level_to_gain`` converts a level into a loudness multiplier with even dB steps.
-      * ``StepVolume`` is the fallback for the up / down buttons or keyboard.
-    FR-44 and FR-45 are requirement numbers from the product spec, PRD.pdf.
-
-Words you will see:
-    raw count     The integer the ADC chip returns (the test calibration uses 16-bit
-                  style numbers around 24000..29000; the real MCP3002 gives 0..1023).
-    hysteresis    Requiring a bit of extra movement before changing state, to avoid
-                  flicker at a boundary.
-    pytest.approx "Equal, allowing for tiny floating-point rounding differences."
-    parametrize   Runs the same test once per listed input value.
-    assert        "Check that this is true; if not, the test fails."
-"""
 
 import math
 
 import pytest
 
 from slr.common.config import VolumeCalibration, VolumeConfig
-from slr.device.volume_dial import (StepVolume, VolumeCurve, VolumeFilter, at_rail,
-                                    check_calibration_points, level_from_position, level_to_gain)
+from slr.device.volume_dial import (
+    StepVolume,
+    VolumeCurve,
+    VolumeFilter,
+    at_rail,
+    check_calibration_points,
+    level_from_position,
+    level_to_gain,
+)
 
 # Calibration used by most tests: raw counts at dial minimum, middle and maximum.
 CAL = VolumeCalibration(raw_min=23924, raw_mid=27397, raw_max=29332)

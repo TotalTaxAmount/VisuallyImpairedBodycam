@@ -1,43 +1,3 @@
-"""Phrase catalog, offline TTS rendering and the clip cache + manifest (FR-53, FR-60..63).
-
-Every phrase is rendered on the laptop into a WAV clip, one clip per full phrase (for natural
-sound). Clip names are ``<key>-<hash of voice + text>`` so a clip regenerates automatically
-when the phrase text, the spoken class name or the voice changes. The device syncs clips using
-the manifest (name -> sha256) and fetches anything missing over HTTP.
-
-WHAT THIS FILE DOES
--------------------
-The product talks to the shopper, but the Raspberry Pi is too small to run a speech engine. So
-the LAPTOP converts every sentence it might ever say into a small audio file (a "clip") ahead
-of time, and the Pi just plays the files. This file has three parts:
-
-1. ``PhraseCatalog``: reads ``config/phrases.yaml`` (templates like "{item} found. {h}.") and
-   fills in the blanks to produce the final sentence and a unique clip file name.
-2. TTS engines: several ways to turn text into speech, tried in order of quality (Piper, then
-   espeak, then the operating system's voice, then a plain beep as a last resort).
-3. ``ClipStore``: the folder of rendered WAV files plus a "manifest" (a list of file name ->
-   checksum) that the device compares against its own copy to see what it is missing.
-
-HOW IT FITS IN
---------------
-guidance engine -> ``Say(key, params)`` -> ``PhraseCatalog.resolve`` -> text + clip name
--> ``ClipStore.ensure`` renders the WAV if needed -> the device downloads it over HTTP
-(``list_web.py`` serves the files) and plays it.
-
-WORDS YOU WILL SEE
-------------------
-- TTS: text-to-speech, software that turns written words into spoken audio.
-- Piper: a good-quality offline TTS engine. Its "voice" is a downloadable model file (.onnx).
-- WAV: a simple uncompressed audio file format.
-- hash / sha1 / sha256: a short "fingerprint" computed from some data. Same data -> same
-  fingerprint; any change -> a completely different one. Used to name clips and to let the
-  device check whether its copy of a clip is current.
-- manifest: a list of every clip name and its fingerprint.
-- thread / lock: the server runs several things at once; a lock makes sure only one thread
-  renders speech (or edits the manifest) at a time.
-- Protocol (typing): "anything with these methods counts as a TTSEngine".
-- FR-xx: requirement numbers in the product spec, ``PRD.pdf``.
-"""
 
 from __future__ import annotations
 
@@ -99,13 +59,6 @@ class PhraseCatalog:
 
     def __init__(self, phrases: dict[str, dict], directions: dict[str, str],
                  system: dict[str, str], classes: dict[str, str], voice_tag: str = ""):
-        """phrases:    key -> {"text": "...", "priority": "..."} from the YAML.
-        directions: direction key -> spoken words ("slightly_left" -> "slightly left").
-        system:     the device's built-in phrases ("Starting up", "Volume 5"...).
-        classes:    class id -> spoken name.
-        voice_tag:  a string describing the TTS voice; part of every clip name so changing
-                    the voice re-renders everything.
-        """
         self.phrases = phrases
         self.directions = directions
         self.system = system

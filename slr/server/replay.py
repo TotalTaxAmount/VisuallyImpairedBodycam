@@ -1,40 +1,3 @@
-"""Replay (FR-73): feed a recorded video or folder of frames through the server logic with a
-scripted control sequence, on a virtual clock, and output the cue timeline.
-
-Script (YAML):
-
-    fps: 10                # frame rate of the recording (virtual clock step)
-    duration: 20           # seconds to run (default: last event + 10 s)
-    list: [pasta, coffee]  # shopping list for the run (the real list is not touched)
-    events:
-      - {t: 0.0, event: mode_on}
-      - {t: 0.5, event: enter}
-      - {t: 9.0, event: enter}
-
-Frames are only consumed while the engine has streaming switched on, just like the device.
-
-WHAT THIS FILE DOES
--------------------
-A way to test the whole decision pipeline WITHOUT the Raspberry Pi, a webcam or real time.
-You give it a recording (a video file or a folder of pictures) and a short YAML script saying
-which buttons were pressed at which second. It then pretends to be the device: it advances a
-fake clock one frame at a time, runs the detector on each picture, pushes events through the
-same ``ServerCore`` the live server uses, and collects every spoken cue, tone and mode change
-with its timestamp. Run it with ``slr replay <video> --script s.yaml``.
-
-Because the clock is simulated, the same recording and script always give the same timeline,
-which makes it great for regression tests ("did my tweak to the thresholds change what gets
-said?").
-
-WORDS YOU WILL SEE
-------------------
-- FR-73: requirement number in the product spec, ``PRD.pdf``.
-- virtual clock: time is a number we increment ourselves (``t = i * dt``), not the wall clock.
-- timeline: the list of result records, each with a time ``t`` and a ``type``.
-- ``nonlocal``: lets an inner function change variables that belong to the outer function.
-- ``with tempfile.TemporaryDirectory()``: a scratch folder that is deleted automatically at
-  the end of the ``with`` block.
-"""
 
 from __future__ import annotations
 
@@ -50,15 +13,6 @@ from slr.server.session import ShoppingList
 
 
 def run_replay(cfg: ServerConfig, source: str | Path, script: dict, detector, camera=None) -> list[dict]:
-    """Run the recording through the engine and return the timeline.
-
-    cfg:      server configuration (guidance thresholds, class file...).
-    source:   video file or folder of images.
-    script:   the parsed YAML script (see the module docstring).
-    detector: any detector object (real model or ``ScriptedDetector``).
-    camera:   optional frame source; by default a ``FileCamera`` reading ``source``.
-    Returns a list of dicts like {"t": 1.2, "type": "cue", "key": "found", "text": "..."}.
-    """
     classes = load_catalog(cfg.path(cfg.model.catalog_file),
                            cfg.path(cfg.paths.user_catalog)).spoken_map()
     catalog = PhraseCatalog.load(cfg.root / "config" / "phrases.yaml", classes)

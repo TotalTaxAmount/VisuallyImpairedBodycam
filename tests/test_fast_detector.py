@@ -1,14 +1,7 @@
-"""Fast zero-shot grocery detector: prompt bank, scoring, crops and config.
-
-What is being tested?
-    The detector no longer classifies a crop against a fixed label list with a softmax. It
-    scores the crop against each item on the shopping list and accepts it only when the score
-    clears a threshold (and, with two or more items, leads the runner-up by a margin). These
-    tests pin that decision logic without loading CLIP or TensorRT.
-"""
 
 import numpy as np
 import pytest
+from conftest import ROOT
 
 from slr.common.catalog import CatalogItem
 from slr.common.config import ModelConfig, load_server_config
@@ -20,10 +13,9 @@ from slr.server.fast_detector import (
     class_aware_nms,
     prepare_crop,
     score_crops,
+    top_candidates,
 )
 from slr.server.grocery_taxonomy import DETECTOR_CLASSES, HAND_CLASS
-
-from conftest import ROOT
 
 
 def item(item_id, prompts=(), spoken=None, min_score=None):
@@ -211,6 +203,18 @@ def test_class_aware_nms_keeps_best_per_class():
     assert [(p["label"], p["score"]) for p in kept] == [("chips", 0.90), ("soda", 0.70)]
 
 
+def test_top_candidates_keeps_the_most_confident_boxes():
+    """CLIP cost is per crop, so a dense shelf must not send every box through it."""
+    crops = [np.zeros((10, 10, 3), dtype=np.uint8) for _ in range(5)]
+    cands = [{"detector_score": s} for s in (0.2, 0.9, 0.4, 0.8, 0.1)]
+    kept_crops, kept = top_candidates(crops, cands, 2)
+    assert len(kept_crops) == 2
+    assert [c["detector_score"] for c in kept] == [0.9, 0.8]
+    # A limit of zero or a short list leaves everything alone.
+    assert top_candidates(crops, cands, 0) == (crops, cands)
+    assert top_candidates(crops, cands, 10) == (crops, cands)
+
+
 # --------------------------------------------------------------------------- config
 
 
@@ -229,9 +233,15 @@ def test_shipped_config_uses_fast_grocery():
 def test_shipped_thresholds_match_the_calibration():
     """The cosine-scale numbers come from reports/clip_item_calibration.md."""
     cfg = load_server_config()
-    assert cfg.model.fast_item_min_score == 0.30
+    assert cfg.model.fast_item_min_score == 0.25
     assert cfg.model.fast_item_margin == 0.02
     assert cfg.model.fast_prompt_from_box is True
+    # Cost controls: CLIP is per crop, so the frame limits the box count.
+    assert cfg.model.fast_detector_conf == 0.10
+    assert cfg.model.fast_min_box == 40
+    assert cfg.model.fast_clip_max_crops == 24
+    assert cfg.model.fast_clip_engine == "models/tensorrt/clip_vit_b16_fp16.engine"
+    assert cfg.model.fast_clip_dir == "models/clip-vit-base-patch16"
     # The softmax probability threshold is gone; the name would silently mistune the model.
     assert "fast_clip_conf" not in ModelConfig.model_fields
     assert cfg.guidance.conf_find == 0.30

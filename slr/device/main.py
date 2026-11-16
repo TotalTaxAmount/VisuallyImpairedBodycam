@@ -1,36 +1,3 @@
-"""Device app: thin client on the Pi (or in sim mode on the laptop).
-
-WHAT THIS FILE DOES
--------------------
-This is the "conductor" of the device side. It creates every other device part (camera, audio
-player, controls, volume dial, UDP frame sender, WebSocket control client), wires them together
-with callbacks, and runs until the user shuts the device down.
-
-Captures frames, reads controls, plays audio. All decisions live on the server: the device
-never decides what to say or when to stream; it reports button presses and does what the
-laptop tells it. That keeps the Pi Zero's workload tiny.
-
-HOW IT FITS IN
---------------
-``slr device`` (see slr/cli.py) loads config/device.yaml and config/controls.yaml and calls
-``run_device`` at the bottom of this file. ``slr sim`` does the same on a laptop with the
-``sim`` overrides (webcam, keyboard, speakers). Requirement numbers such as FR-52 refer to the
-product spec, PRD.pdf.
-
-WORDS YOU WILL SEE
-------------------
-- asyncio / event loop: Python's system for juggling many waiting jobs (network, timers) in one
-  thread. ``async def`` functions can pause at ``await``; the "event loop" runs them in turns.
-- task: an ``async`` function scheduled to run on the event loop alongside others.
-- callback: a function handed to another part so it can call us when something happens.
-- thread-safe: safe to call from a different thread. The audio, controls and dial run on their
-  own threads, so anything they report must be passed to the event loop with
-  ``loop.call_soon_threadsafe(...)`` rather than touching shared state directly.
-- cue: a server message meaning "play this speech clip with this priority".
-- system clip: a WAV that ships with the device ("Starting up", "Volume 5") and works offline.
-- mDNS: a way to find the server on the local network by name instead of a fixed IP address.
-- lambda: a tiny unnamed function written in place, e.g. ``lambda lvl: do(lvl)``.
-"""
 
 # Allows modern type hints like ``DialThread | None`` on older Python versions.
 from __future__ import annotations
@@ -49,8 +16,13 @@ from slr.device.camera import CameraError, make_jpeg_encoder, open_camera
 from slr.device.control_client import ClipCache, ControlClient
 from slr.device.controls import KeyboardControls, make_controls
 from slr.device.frame_sender import FrameSender
-from slr.device.volume_dial import (DialThread, StepVolume, VolumeCurve, VolumeFilter,
-                                    level_to_gain)
+from slr.device.volume_dial import (
+    DialThread,
+    StepVolume,
+    VolumeCurve,
+    VolumeFilter,
+    level_to_gain,
+)
 
 log = logging.getLogger(__name__)
 
@@ -59,13 +31,6 @@ class DeviceApp:
     """Everything that runs on the device, glued together. One instance per boot."""
 
     def __init__(self, cfg: DeviceConfig, ccfg: ControlsConfig, sim: bool = False, camera=None):
-        """
-        - cfg: parsed config/device.yaml.
-        - ccfg: parsed config/controls.yaml.
-        - sim: True when running on a laptop as a simulated device.
-        - camera: an optional ready-made camera (tests pass a scripted one); normally None and
-          opened from the config in ``run``.
-        """
         self.cfg = cfg
         self.ccfg = ccfg
         self.sim = sim

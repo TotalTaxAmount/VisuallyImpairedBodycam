@@ -1,42 +1,3 @@
-"""WebSocket control channel, device side (PRD 7.2, FR-51..53).
-
-WHAT THIS FILE DOES
--------------------
-The device and the laptop server talk over two links. This file is the device's end of the
-"control" link, a WebSocket: an open two-way phone line over the Wi-Fi hotspot. Over it the
-device sends button presses and heartbeats, and the server sends back cues ("say this clip"),
-tones and "start/stop streaming video" commands. (Video frames themselves go over the other
-link, UDP, in ``frame_sender.py``.)
-
-Connects, says hello, sends heartbeats every 2 s, and reconnects with exponential backoff when
-the link drops. Clip sync: compares the server's manifest with the local cache and downloads
-only changed clips over HTTP.
-
-HOW IT FITS IN
---------------
-``slr/device/main.py`` builds one ``ControlClient`` and one ``ClipCache`` and hands the client a
-few callback functions (``on_message``, ``on_connected``, ``on_disconnected``). The client runs
-forever in ``run()``; main.py reacts to whatever it reports. FR-51..53 are requirement numbers
-from the product spec, PRD.pdf (connection, local clips, clip sync).
-
-WORDS YOU WILL SEE
-------------------
-- WebSocket: a persistent two-way connection over the network. Unlike a web page request it
-  stays open, so either side can send at any moment. Messages here are small JSON texts.
-- JSON: a text format for structured data, e.g. ``{"type": "cue", "clip": "pasta_found"}``.
-- HTTP: the ordinary web protocol; used here only to download clip files from the server.
-- heartbeat: a tiny "I'm still here" message sent every couple of seconds so both sides notice
-  quickly when the link dies.
-- exponential backoff: after a failed connection attempt, wait 0.5 s, then 1 s, 2 s, 4 s...
-  (capped) so a server that is down is not hammered with attempts.
-- asyncio / async def / await: Python's way of doing many slow things (network waits) in one
-  thread. ``async def`` marks a function that can pause; ``await`` is where it pauses until the
-  slow thing finishes, letting other tasks run meanwhile.
-- callback: a function passed in so that this code can call it when something happens.
-- manifest: a list of clip names with a checksum for each, so we can tell which have changed.
-- sha256: a checksum; a fingerprint of a file's bytes. Same bytes = same fingerprint.
-- cache: a local copy kept so we do not have to download the same thing again.
-"""
 
 # Allows modern type hints like ``asyncio.Task | None`` on older Python versions.
 from __future__ import annotations
@@ -60,13 +21,6 @@ log = logging.getLogger(__name__)
 
 
 class ClipCache:
-    """Local copy of the server's clips: data/device_clips/<name>.wav plus manifest.json.
-
-    The server renders speech clips ("Pasta found") with a text-to-speech voice. The device
-    keeps copies on its SD card so playback is instant and does not depend on the network.
-    ``manifest.json`` records the sha256 checksum of every clip we hold, so a sync can skip
-    clips that have not changed.
-    """
 
     def __init__(self, directory: Path):
         """Open (or create) the cache folder and load the manifest if there is one."""
@@ -128,19 +82,6 @@ class ControlClient:
                  on_connected: Callable[[bool], Awaitable[None]],
                  on_disconnected: Callable[[], Awaitable[None]],
                  heartbeat_fields: Callable[[], dict]):
-        """
-        - cfg: the whole device configuration (config/device.yaml).
-        - session_id: a random number chosen at boot that tags this run of the device.
-        - udp_port: a function returning the local UDP port the frame sender is using (a function
-          rather than a number because the port is only known once the sender has started).
-        - cache: the ClipCache to keep in sync with the server.
-        - on_message: async function called with every decoded server message except clip sync.
-        - on_connected: async function called after each successful connect; its argument is
-          True when this is a RE-connect (so main.py can say "Connected" only on recovery).
-        - on_disconnected: async function called when an established link drops.
-        - heartbeat_fields: function returning extra numbers (frames sent, acks...) to include
-          in each heartbeat for the server's statistics.
-        """
         self.cfg = cfg
         self.session_id = session_id
         self.udp_port = udp_port

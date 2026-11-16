@@ -1,39 +1,8 @@
-"""Object detector backends. All return list[Detection] with normalized boxes.
-
-- fast_grocery (default): YOLO-World + CLIP for products, EgoHands for hands.
-- scripted: detections read from a JSON file, for tests and replay without a model.
-
-Runs on the laptop only. Never import this module on the Raspberry Pi (PRD rule 4).
-
-WHAT THIS FILE DOES
--------------------
-This is the "eyes" of the product. Given one camera picture, a detector returns a list of
-``Detection`` objects: for each grocery item it recognises, the class name (e.g. "pasta"), a
-confidence score and a rectangle ("bounding box") saying where in the picture it is.
-
-``load_detector`` picks the backend named by ``config/server.yaml``. The real backend lives
-in ``fast_detector.py``; this module keeps the shared protocol, the test/replay backend and
-the JPEG helper so those do not need the heavy ML imports.
-
-HOW IT FITS IN
---------------
-``main.py`` decodes each JPEG from the Pi into an image and calls ``detector.detect(image)``.
-The resulting list goes to the guidance engine as a ``Frame`` event.
-
-WORDS YOU WILL SEE
-------------------
-- bounding box: the rectangle around a detected object. We store it "normalized": x and y
-  as fractions 0..1 of the picture width/height, so it does not matter what resolution was used.
-- confidence: 0..1, how sure the model is.
-- inference: running the model on one image. ``infer_ms`` is how long that took.
-- numpy array (``np.ndarray``): the standard Python type for an image: a grid of pixel values.
-- CUDA / MPS: GPU acceleration on NVIDIA cards / Apple silicon. ``cpu`` is the slow fallback.
-- Protocol (typing): "anything with these methods counts", without needing inheritance.
-"""
 
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Protocol
@@ -42,6 +11,11 @@ import numpy as np
 
 from slr.common.config import ModelConfig, ServerConfig
 from slr.common.types import Detection
+
+# The server is an offline product. Ultralytics reads this before deciding whether to check
+# the internet, download assets, or send analytics. Set it as early as this module so any
+# import order is safe.
+os.environ.setdefault("YOLO_OFFLINE", "1")
 
 
 class Detector(Protocol):

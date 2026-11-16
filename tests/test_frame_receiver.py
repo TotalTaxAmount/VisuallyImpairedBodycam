@@ -1,27 +1,3 @@
-"""Tests for the laptop's UDP frame receiver (``slr/server/frame_receiver.py``).
-
-What is a test file?
-    pytest runs every function whose name starts with ``test_``. Each one checks one
-    behavior and fails loudly if it is wrong.
-
-What is being tested here?
-    Camera frames arrive from the Pi over UDP, which does not guarantee order or delivery.
-    The server keeps only ONE frame waiting (a ``FrameSlot``): while the detector is busy
-    with a picture, newer frames replace the waiting one, and frames that arrive late
-    (older than one we already handled) are thrown away. This keeps guidance based on the
-    newest picture instead of a backlog. For every frame it processes, the server sends a
-    tiny "ack" back so the device knows it can send the next one.
-
-Words you will see:
-    FrameSlot     The one-frame waiting room described above.
-    offer()       Try to put a frame in the slot; returns False if it was rejected.
-    take()        Remove and return the waiting frame (None if empty).
-    stats         Counters: superseded (replaced by a newer frame), stale (arrived too
-                  late), invalid (garbage bytes).
-    async test    A test written with ``async def``; pytest-asyncio runs it inside an
-                  event loop so it can ``await`` network operations.
-    assert        "Check that this is true; if not, the test fails."
-"""
 
 import asyncio
 import socket

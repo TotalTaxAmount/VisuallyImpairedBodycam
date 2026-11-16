@@ -11,7 +11,14 @@ from slr.common.catalog import load_catalog
 from slr.common.types import FOUND
 from slr.server.list_web import HttpServer, make_handler
 from slr.server.session import ListError, ListItem
-from slr.server.voice import VoiceAssistant, build_phrases, join_words, load_aliases, parse, words_of
+from slr.server.voice import (
+    VoiceAssistant,
+    build_phrases,
+    join_words,
+    load_aliases,
+    parse,
+    words_of,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = load_catalog(ROOT / "config/catalog.yaml")

@@ -1,21 +1,13 @@
 #!/usr/bin/env python3
-"""Export the fast pipeline models to TensorRT FP16.
-
-Exports:
-  - YOLO-World detector with the generic product classes baked in
-  - EgoHands hand detector
-
-The engines are written to models/tensorrt/ and are specific to this GPU and
-TensorRT version.
-
-Example:
-  python scripts/export_tensorrt.py
-"""
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 from pathlib import Path
+
+# Export is an offline operation for this project (all weights are local).
+os.environ.setdefault("YOLO_OFFLINE", "1")
 
 from ultralytics import YOLO
 

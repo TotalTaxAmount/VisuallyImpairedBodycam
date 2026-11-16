@@ -1,37 +1,8 @@
-"""Server core: runs the pure guidance engine and turns its effects into protocol messages.
-
-No sockets here. The live server (main.py) and replay (replay.py) share this class, so replay
-regression tests exercise exactly the same logic as a real session.
-
-WHAT THIS FILE DOES
--------------------
-``ServerCore`` is a thin wrapper around the guidance engine in ``guidance.py``. The engine is
-"pure": it only does math on its inputs and returns a new state plus a list of abstract
-"effects" (say this phrase, play this tone, start/stop the camera stream). This file:
-
-1. feeds each event into the engine (``handle``),
-2. remembers the new state,
-3. writes state changes to the session log and saves the shopping list if it changed,
-4. converts each effect into a dictionary (a JSON message) that the device understands.
-
-HOW IT FITS IN
---------------
-Laptop server (``main.py``) -> ``ServerCore.handle(event)`` -> list of messages -> sent to the
-Raspberry Pi over the WebSocket. ``replay.py`` uses the same class without any network.
-
-WORDS YOU WILL SEE
-------------------
-- event: something that happened (a button press, a processed camera frame, or a clock tick).
-- effect: something the engine wants done (speak, beep, stream on/off).
-- cue: a spoken phrase sent to the device as a message of type "cue".
-- dataclass: a Python class that is just a bundle of named fields (see ``guidance.py``).
-- ``replace(obj, field=value)``: makes a COPY of a frozen dataclass with some fields changed.
-- JSON: plain-text data format used for every message on the WebSocket.
-"""
 
 from __future__ import annotations
 
 import logging
+
 # ``replace`` copies a dataclass with a few fields changed (dataclasses are immutable here).
 from dataclasses import replace
 
@@ -51,14 +22,6 @@ class ServerCore:
 
     def __init__(self, gcfg: GuidanceConfig, catalog: PhraseCatalog, shopping: ShoppingList,
                  session_log: SessionLog | None = None):
-        """Set up the core.
-
-        gcfg:        the ``guidance:`` section of ``config/server.yaml`` (all the tunable numbers).
-        catalog:     the phrase catalog that turns a phrase key + parameters into spoken text and
-                     a clip file name.
-        shopping:    the shopping list (loaded from ``data/shopping_list.yaml``).
-        session_log: optional JSONL log; if ``None`` a disabled log is used.
-        """
         self.gcfg = gcfg
         self.catalog = catalog
         self.shopping = shopping
@@ -71,13 +34,6 @@ class ServerCore:
         self.cue_origin: dict[int, float] = {}  # cue_id -> capture time (server clock) of the trigger frame
 
     def handle(self, event: g.Event, now: float, origin_ts: float | None = None) -> list[dict]:
-        """Feed one event into the engine and return the messages to send to the device.
-
-        event:     a ``Control``, ``Frame`` or ``Tick`` from ``guidance.py``.
-        now:       the current time in seconds (passed in so tests can fake the clock).
-        origin_ts: for frame events, when that frame was captured; used to measure latency.
-        Returns a list of message dicts (type "cue", "tone" or "stream").
-        """
         prev = self.state
         # The engine returns a brand new state and a list of effects; the old state is untouched.
         self.state, effects = g.step(self.state, event, now, self.gcfg)

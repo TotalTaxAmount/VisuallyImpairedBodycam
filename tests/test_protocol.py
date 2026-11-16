@@ -1,25 +1,3 @@
-"""Tests for the wire protocol: how the device and the laptop pack messages into bytes.
-
-What is a test file?
-    pytest runs every function whose name starts with ``test_``. Each one checks one
-    behavior and fails loudly (with an ``AssertionError``) if the behavior is wrong.
-
-What is being tested here?
-    ``slr/common/protocol.py`` defines two kinds of messages:
-      * Frames: camera pictures sent from the Pi to the laptop over UDP. Each one is a
-        small fixed-size binary header (frame number, session id, timestamp, ...)
-        followed by the JPEG bytes.
-      * Acks and control messages: small replies and button events. Acks are binary;
-        control / cue messages are JSON text sent over a WebSocket.
-    These tests check that packing and then unpacking gives back exactly what we started
-    with ("round trip"), and that garbage input is rejected instead of crashing the server.
-
-Words you will see:
-    assert        "Check that this is true; if not, the test fails."
-    pytest.raises A block that PASSES only if the code inside raises the named error.
-    parametrize   Runs the same test function once per listed input value.
-    round trip    pack -> unpack should return the original data unchanged.
-"""
 
 import pytest
 

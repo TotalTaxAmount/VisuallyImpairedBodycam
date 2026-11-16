@@ -1,30 +1,3 @@
-"""Button debounce, short / long / hold presses and the shutdown combo (FR-40, PRD 6.4).
-
-What is a test file?
-    pytest runs every function whose name starts with ``test_``. Each one checks one
-    behavior and fails loudly if it is wrong.
-
-What is being tested here?
-    The camera body has three physical buttons: the shutter release, the film advance
-    lever and the rewind knob. ``ButtonPanel`` (in ``slr/device/controls.py``) turns raw
-    "pressed / not pressed" readings into named events such as "enter", "next_item",
-    "identify" or "shutdown", depending on how long a button is held.
-    FR-40 is a requirement number from the product spec, PRD.pdf; "PRD 6.4" is a section.
-
-    The timings come from config/controls.yaml:
-      * debounce 50 ms: ignore contact "bounce" (a real switch flickers for a few ms)
-      * short press  < 0.8 s  -> shutter = enter, advance = next, rewind = prev
-      * long press   >= 0.8 s -> shutter = identify (fires while still held)
-      * hold         >= 2.0 s -> advance = help, rewind = status
-      * shutter + advance together for 5 s -> shutdown
-
-    No real hardware is used. The tests call ``panel.update(name, pressed, time)`` by hand
-    with made-up timestamps, so they run instantly and deterministically.
-
-Words you will see:
-    assert        "Check that this is true; if not, the test fails."
-    debounce      Ignoring very fast on/off flicker from a mechanical switch.
-"""
 
 from slr.common.config import load_controls_config
 from slr.device.controls import ButtonPanel

@@ -1,43 +1,3 @@
-"""`slr bench` (FR-75): end-to-end latency, processed FPS and UDP frame loss (NFR-1..3).
-
-Two ways to use it:
-- live loopback: start a server and a sim device on this laptop, stream frames (webcam or a
-  file) at each resolution for a few seconds, and report. Compares resolutions (PRD 7.1).
-- --log: analyze a session log from a real run (Pi + hotspot) for the same numbers.
-
-This is software used to create an intuitive gui to test the model
-
-How it fits in
---------------
-The product spec (PRD.pdf) sets speed targets: a spoken cue must arrive within half a second of
-the camera seeing the item (NFR-1), the server must process at least 5 frames per second
-(NFR-2), and no more than 10% of video packets may be lost (NFR-3). "FR" numbers are feature
-requirements, "NFR" numbers are non-functional (performance) requirements. This file measures
-those numbers so the team can prove the targets are met, and prints them as a Markdown table.
-
-The raw material is the session log: while the server runs it writes one line of JSON per
-event (frame processed, cue started, heartbeat, ...) to data/logs/. ``analyze_log`` turns one
-such file into summary numbers. ``bench_once`` is the live mode: it runs a whole sim session
-for a few seconds just to produce such a log, then analyzes it.
-
-Words you will see
-------------------
-- FPS: frames per second, how many camera pictures the server processes each second.
-- latency: delay. "capture->audio latency" is the time from the camera taking a picture to the
-  speaker starting to say something about it.
-- p50 / p90: percentiles. p50 is the median (half the measurements are faster); p90 means 90%
-  of measurements are at least this fast. p90 is used for targets because it ignores rare
-  outliers but still describes the typical worst case.
-- UDP: the fast, no-guarantee network channel used for video frames (like postcards). Some
-  frames can get lost, which is why loss is measured.
-- JSONL: a text file with one JSON object per line. The session log uses this format.
-- heartbeat: a small "I am alive" message the device sends every couple of seconds, carrying
-  counters (frames sent, acks received) that let us compute packet loss.
-- async / await: lets the program wait for the network and camera without freezing. See sim.py
-  for a longer explanation.
-- list comprehension: ``[x for x in items if ...]`` builds a new list in one line by filtering
-  or transforming another list.
-"""
 
 from __future__ import annotations
 
@@ -66,14 +26,6 @@ def pct(values: list[float], q: float) -> float | None:
 
 
 def analyze_log(path: Path) -> dict:
-    """Read one session log file (JSONL) and compute the benchmark numbers.
-
-    ``path``: the log file, e.g. data/logs/session_2026-10-06.jsonl.
-
-    Returns a dictionary with frame count, FPS, inference time percentiles, end-to-end latency
-    percentiles, UDP loss fraction and average JPEG size. Any number that could not be measured
-    is None (printed as "-" by ``format_report``).
-    """
     recs = read_log(path)
     # Each record has a "kind" saying what happened. Pull out the kinds we need.
     frames = [r for r in recs if r["kind"] == "frame"]
@@ -146,23 +98,6 @@ def format_report(rows: list[tuple[str, dict]]) -> str:
 
 async def bench_once(scfg: ServerConfig, dcfg: DeviceConfig, ccfg: ControlsConfig, width: int, height: int,
                      duration: float, target: str, detector=None, camera=None) -> dict:
-    """Run one live benchmark at one camera resolution and return its numbers.
-
-    It starts a throw-away server and sim device (like ``slr sim``), presses "enter" to start a
-    Find for ``target``, streams for ``duration`` seconds, shuts everything down, and analyzes
-    the session log that was produced.
-
-    Parameters:
-    - ``scfg``, ``dcfg``, ``ccfg``: server, device and controls settings. They are copied, so
-      the caller's objects are not modified.
-    - ``width``, ``height``: camera resolution to test, in pixels.
-    - ``duration``: how many seconds to stream.
-    - ``target``: shopping list item to search for (hold one in view to get cue latency).
-    - ``detector``: an already-loaded model (so it is loaded once, not once per resolution).
-    - ``camera``: an already-created camera object for this resolution.
-
-    Returns the dictionary from ``analyze_log``. Called by ``cmd_bench`` in cli.py.
-    """
     # Imported here rather than at the top so that merely importing this file does not pull in
     # the heavy server/device modules (and ``--log`` mode never needs them).
     from slr.device.main import DeviceApp

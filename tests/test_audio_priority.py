@@ -1,31 +1,3 @@
-"""Cue priority and interruption (FR-63) plus the audio helpers.
-
-What is a test file?
-    pytest runs every function whose name starts with ``test_``. Each one checks one
-    behavior and fails loudly if it is wrong.
-
-What is being tested here?
-    ``slr/device/audio.py`` runs on the Pi and plays the spoken cues in the headphones.
-    Cues can arrive faster than they can be spoken, so a ``CueScheduler`` decides what
-    to do with each new cue: play it now (cutting off the current one), queue it, or
-    drop it. Rules (FR-63 in the product spec, PRD.pdf):
-      * priorities, low to high: info < guidance < confirmation < system
-      * a higher-priority cue interrupts a lower one
-      * equal or lower priority waits in a queue, unless the cue is flagged "interrupt"
-      * guidance cues ("left", "straight") never pile up: the newest replaces the waiting
-        one, and one that has waited too long is dropped because it is out of date
-    The file also has small audio helpers: stereo panning math, rendering the guidance
-    beep tone, loading WAV files, and the ``AudioPlayer`` that runs the queue for real.
-
-Words you will see:
-    priority numbers  INFO=0, GUIDANCE=1, CONFIRMATION=2, SYSTEM=3 (higher wins).
-    submit(cue, t)    Offer a cue to the scheduler at time t; returns "play" or "queued".
-    finished(t)       Tell the scheduler the current clip ended at time t; returns the
-                      next cue to play, or None.
-    pytest.approx     "Equal, allowing for tiny floating-point rounding differences."
-    tmp_path          A temporary folder from pytest, deleted after the test.
-    assert            "Check that this is true; if not, the test fails."
-"""
 
 import time
 import wave
@@ -35,8 +7,16 @@ import numpy as np
 import pytest
 
 from slr.common.config import AudioConfig
-from slr.device.audio import (AudioPlayer, CueScheduler, NullBackend, QueuedCue, ToneState, load_wav,
-                              pan_gains, render_tone)
+from slr.device.audio import (
+    AudioPlayer,
+    CueScheduler,
+    NullBackend,
+    QueuedCue,
+    ToneState,
+    load_wav,
+    pan_gains,
+    render_tone,
+)
 
 # Priority levels, lowest to highest (same numbers the protocol uses).
 INFO, GUIDANCE, CONFIRMATION, SYSTEM = 0, 1, 2, 3

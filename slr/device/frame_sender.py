@@ -1,43 +1,3 @@
-"""UDP frame channel, device side (PRD 7.1).
-
-WHAT THIS FILE DOES
--------------------
-Sends camera pictures to the laptop server, one at a time, over UDP. The server looks at each
-picture with its object detector and sends back a tiny "ack" (acknowledgement) saying "got
-frame number N at time T". This file uses those acks to pace itself and to measure the
-network.
-
-One frame in flight: send a new frame when the previous ack arrives or after ack_timeout_ms,
-never faster than max_fps, always capturing a fresh frame at send time. Lost frames are skipped,
-never resent. JPEG quality steps down when a frame does not fit in one datagram and back up once
-frames are comfortably small again.
-
-HOW IT FITS IN
---------------
-``slr/device/main.py`` creates one ``FrameSender`` with the camera from ``camera.py``. The
-server, over the WebSocket (``control_client.py``), tells it when to stream and why ("find" a
-list item, "identify" what is held, or a short "burst" of frames). ``PRD 7.1`` is the section of
-the product spec (PRD.pdf) that defines this channel; FR-56 is the "video weak" requirement.
-
-WORDS YOU WILL SEE
-------------------
-- UDP: a network protocol like sending postcards. Each message ("datagram") is sent once with
-  no delivery guarantee and no ordering. That is fine for live video: a lost picture is
-  replaced by a newer one a moment later, which beats waiting to resend an old one.
-- datagram: one UDP message. We keep each frame small enough to fit in ONE datagram.
-- ack: the server's short reply confirming it received a frame.
-- in flight: sent but not yet acknowledged.
-- RTT: round-trip time, how long a frame + its ack take to go there and back.
-- clock offset: the difference between the server's clock and the device's clock, estimated
-  from the acks so latency can be measured end to end.
-- JPEG quality: 0..100; lower = smaller file, blurrier picture.
-- asyncio / async def / await: Python's way to wait for network events without blocking.
-  ``await`` pauses this task and lets others run until the awaited thing is ready.
-- asyncio.Event: a flag that tasks can wait on until another task sets it.
-- executor / thread pool: a helper thread. Capturing and JPEG-encoding a frame takes tens of
-  milliseconds, so it runs on a worker thread and the network code stays responsive.
-- EMA (exponential moving average): a running average that gives recent values more weight.
-"""
 
 # Allows modern type hints like ``int | None`` on older Python versions.
 from __future__ import annotations
@@ -59,13 +19,6 @@ log = logging.getLogger(__name__)
 
 
 class JpegQuality:
-    """Adaptive JPEG quality (pure apart from the injected encoder).
-
-    Keeps every frame under the one-datagram size limit. If a frame is too big, re-encode at a
-    lower quality (in steps). After enough consecutive small frames, nudge the quality back up.
-    "Injected encoder" means the actual compression function is passed in, so tests can use a
-    fake one.
-    """
 
     def __init__(self, cfg: StreamingConfig, overhead: int = p.FRAME_HEADER.size):
         """``cfg`` is the streaming section of config/device.yaml; ``overhead`` is the size of the
@@ -113,16 +66,6 @@ class FrameSender(asyncio.DatagramProtocol):
                  on_video_weak: Callable[[], None] | None = None,
                  on_camera_error: Callable[[str], None] | None = None,
                  can_warn: Callable[[], bool] = lambda: True):
-        """
-        - cfg: streaming settings (max fps, ack timeout, datagram size, JPEG quality rules).
-        - camera: an object with ``capture()`` (see camera.py), or None if the camera failed.
-        - encoder: function (image, quality) -> JPEG bytes (see camera.make_jpeg_encoder).
-        - session_id: random number tagging this boot; acks for other sessions are ignored.
-        - on_video_weak: called once when acks stop arriving for a while (FR-56).
-        - on_camera_error: called with a reason string when capturing fails.
-        - can_warn: function returning whether the "video weak" warning makes sense right now
-          (main.py passes "is the WebSocket connected?"; if not, a different warning applies).
-        """
         self.cfg = cfg
         self.camera = camera
         self.encoder = encoder
@@ -201,14 +144,6 @@ class FrameSender(asyncio.DatagramProtocol):
 
     def set_stream(self, on: bool, max_fps: float | None = None, purpose: str = "find",
                    burst: int | None = None, burst_id: int = 0) -> None:
-        """Start or stop streaming, as commanded by the server.
-
-        - on: True to stream, False to stop.
-        - max_fps: frame-rate cap for this request (None = the configured default).
-        - purpose: "find", "identify", ... (encoded into each frame header for the server).
-        - burst: send exactly this many frames then stop (used for identify); None = continuous.
-        - burst_id: the server's number for this burst, echoed in the frame headers.
-        """
         if on and self.camera is None:
             if self.on_camera_error:
                 self.on_camera_error("no camera")

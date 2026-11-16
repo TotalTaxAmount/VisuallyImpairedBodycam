@@ -36,6 +36,7 @@ pip install -e ".[server,dev]"
 
 slr clips download-voice        # one-time Piper voice download (needs internet once)
 slr voice download-model        # one-time speech models for voice commands (needs internet once)
+python models/download_clip.py  # one-time CLIP copy for offline startup (needs internet once)
 slr clips build-system          # render the device's local clips (already committed)
 slr list add pasta              # see valid items with: slr list classes
 slr sim
@@ -98,6 +99,29 @@ preset, which is what the prompt editor writes. Prompts are capped at 12 lines o
 characters. Identify, like Find, only names items on the list; with an empty list it says
 "Your shopping list is empty." rather than guessing.
 
+## Running without internet
+
+The server is meant to run on a laptop with no network. Three things need a one-time download
+while the laptop is online:
+
+```bash
+python models/download_clip.py     # saves CLIP to models/clip-vit-base-patch16/
+slr clips download-voice           # Piper voice (~61 MB)
+slr voice download-model           # optional: voice commands (Vosk + Whisper)
+```
+
+The TensorRT engines are local files in `models/tensorrt/`; build them once as described in
+[`models/tensorrt/README.md`](models/tensorrt/README.md). At runtime:
+
+- CLIP loads from `model.fast_clip_dir` with `local_files_only=True`, and the server sets the
+  Hugging Face offline variables, so startup makes no Hub request.
+- `YOLO_OFFLINE=1` is set before Ultralytics is imported, so it skips its internet check and
+  anonymous analytics.
+- TTS uses the local Piper voice; Whisper/Vosk only load local folders.
+
+The model log line says `CLIP loaded from ... (offline)`. To verify, turn Wi-Fi off and run
+`slr sim` or `python -m slr server`; nothing should pause or try to download.
+
 ## The model
 
 The server ships with the fast zero-shot grocery pipeline. It does not need training on the
@@ -105,26 +129,29 @@ production camera or room:
 
 - **YOLO-World** (TensorRT) proposes generic product boxes.
 - **CLIP ViT-B/16** names each crop with one of the items on the shopping list. The preset
-  menu (with its prompts) is `config/catalog.yaml` (`pasta`, `soda`, `cookies`, ...), and it
-  includes the demo-shelf brands `lays`, `oreo`, `coca_cola_can`, `chicken_noodle_soup` and
-  `cheerios`.
+  menu (with its prompts) is `config/catalog.yaml` (`pasta`, `soda`, `cookies`, ...); your own
+  items and prompts live in `data/catalog_user.yaml`.
 - **EgoHands YOLO** supplies the shopper's hand boxes, which drive hand guidance.
 
-The two engines live in [`models/tensorrt/`](models/tensorrt/README.md). They are not committed
-because TensorRT engines are specific to the GPU, TensorRT version and export flags that built
-them. Copy or rebuild them as described in
-[`models/tensorrt/README.md`](models/tensorrt/README.md). CLIP is downloaded once from Hugging
-Face and cached.
+The three engines live in [`models/tensorrt/`](models/tensorrt/README.md): the YOLO detector,
+EgoHands, and the CLIP image encoder. They are not committed because TensorRT engines are
+specific to the GPU, TensorRT version and export flags that built them. Copy or rebuild them
+as described in [`models/tensorrt/README.md`](models/tensorrt/README.md). CLIP's text encoder
+is downloaded once from Hugging Face and cached.
 
-On the RTX 4070 laptop the S detector + EgoHands + FP16 CLIP runs around 30 FPS. Use
-`shelf_world.engine` (L) if product recall matters more than the last few FPS.
+On the reference RTX 4070 laptop the full TensorRT path (YOLO + EgoHands + the CLIP image
+encoder) runs at **~9-12 ms per 640x480 frame**, depending on how many boxes YOLO proposes.
+The previous PyTorch-CLIP path was ~28-34 ms. The Pi still caps the stream at 20 fps, so this
+buys latency headroom and CPU time, not a higher visible frame rate. Use `shelf_world.engine`
+(L) if product recall matters more.
 
 `fast_item_min_score: 0.30` is the cosine floor for a match and `fast_item_margin: 0.02` is
 how far the winner must lead the runner-up when the list has two or more items. Both were
 calibrated on the GrocerEye validation split (see `reports/clip_item_calibration.md`); a
 close call is rejected rather than guessed. A one-item list has no runner-up, so it is the
 weakest mode: lower `fast_item_min_score` for more recall, raise it for fewer false "found"s.
-For dense shelves, raise `fast_detector_conf` from 0.01 to 0.1–0.25.
+CLIP is charged per crop, so `fast_detector_conf: 0.10` and `fast_clip_max_crops: 24` bound
+the per-frame cost; lower `fast_detector_conf` to 0.05 if recall matters more than latency.
 
 Run `slr list classes` to see the preset item names. Each preset's spoken name and CLIP
 prompts live in `config/catalog.yaml` (`tomato_sauce: {spoken: tomato sauce, ...}`). Items you

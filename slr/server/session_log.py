@@ -1,28 +1,3 @@
-"""JSONL session logs (FR-72): one line per frame, detection set, state change, cue, etc.
-
-WHAT THIS FILE DOES
--------------------
-While the server runs, it writes a diary of everything that happened to a text file in
-``data/logs/``. Each line is one event: a camera frame arrived, the detector found something, the
-guidance engine changed mode, a cue was sent to the device, and so on. Later, ``slr bench --log``
-reads these files back to compute latency and frame-loss numbers, and people can read them to
-understand what the device did during a test.
-
-HOW IT FITS IN
---------------
-The server's main loop (``slr/server/main.py``) and the engine wrapper (``slr/server/core.py``)
-call ``SessionLog.write(...)`` whenever something notable happens. Nothing else depends on it; if
-no log folder is given, every call quietly does nothing.
-
-WORDS YOU WILL SEE
-------------------
-- FR-72: a requirement number from the product spec, ``PRD.pdf`` (FR = functional requirement).
-- JSON: a plain-text way of writing data, e.g. ``{"kind": "cue", "text": "Pasta found"}``.
-- JSONL: "JSON Lines". A file where every line is one complete JSON object. Easy to append to
-  and easy to read back one line at a time.
-- thread / lock: the server does several things at once on separate "threads". A lock makes
-  sure two threads never write to the file at the same moment and jumble their lines together.
-"""
 
 # This import lets us write newer style type hints (like ``Path | None``) on older Pythons.
 from __future__ import annotations

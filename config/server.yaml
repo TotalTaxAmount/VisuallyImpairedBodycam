@@ -34,34 +34,41 @@ model:
   catalog_file: config/catalog.yaml
   device: auto           # auto picks CUDA, then Apple MPS, then CPU (engines need CUDA)
 
-  # YOLO-World product detector. shelf_world_s.engine is faster; shelf_world.engine has
-  # higher recall if a few FPS matter less.
-  fast_detector_engine: models/yolov8s-worldv2.pt
+  # YOLO-World product detector. The TensorRT engines are FP16 and are the fastest path;
+  # a plain .pt works too, but Ultralytics runs it in FP32 unless quantize=16 is requested.
+  fast_detector_engine: models/tensorrt/shelf_world_s.engine
   fast_detector_imgsz: 640
-  fast_detector_conf: 0.01   # low for webcam recall; use 0.1-0.25 on dense shelves
+  fast_detector_conf: 0.10   # 0.01 maximises recall but floods CLIP on a dense shelf
   fast_detector_iou: 0.5
   fast_max_det: 100
+  # CLIP costs ~2 ms per crop: only score the most confident boxes in a frame.
+  fast_clip_max_crops: 24
 
   # CLIP checks each crop against the items on the shopping list (no fixed label list).
   # Scores are cosine similarities, not probabilities. Calibrated on the GrocerEye val split:
   # reports/clip_item_calibration.md. 0.30 is the balanced 1-item threshold for ViT-B/16;
   # with 2+ items on the list, fast_item_margin decides close calls.
   fast_clip_model: openai/clip-vit-base-patch16
-  fast_item_min_score: 0.30
+  # Local copy of CLIP for offline runs: python models/download_clip.py (once, while online).
+  fast_clip_dir: models/clip-vit-base-patch16
+  # Optional TensorRT FP16 image encoder, built with models/export_clip_tensorrt.py.
+  # Remove this line (or set it to null) to fall back to PyTorch CLIP.
+  fast_clip_engine: models/tensorrt/clip_vit_b16_fp16.engine
+  fast_item_min_score: 0.25
   fast_item_margin: 0.02
   fast_prompt_from_box: true   # also try "a can of X" using YOLO's own box label
   fast_clip_half: true
   fast_clip_batch: 16
 
   # EgoHands hand detector. Set fast_hand_engine: null to disable hands.
-  fast_hand_engine: models/hand_best.pt
+  fast_hand_engine: models/tensorrt/hand_egohands_960.engine
   fast_hand_imgsz: 960
   fast_hand_conf: 0.55
   fast_max_hands: 2
 
   # Product boxes smaller than this many pixels are skipped; class-aware NMS removes
-  # duplicate boxes of the same class.
-  fast_min_box: 24
+  # duplicate boxes of the same class. 40 px keeps tiny, unreadable crops out of CLIP.
+  fast_min_box: 40
   fast_nms_iou: 0.30
 
   scripted_file: null    # scripted backend only (tests / replay without a model)

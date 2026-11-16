@@ -1,52 +1,3 @@
-"""Device audio: clip playback with priority / interruption, software volume, panned tones.
-
-WHAT THIS FILE DOES
--------------------
-This is the "speaker" side of the device. Everything the user hears in the headphones goes
-through here:
-
-- Speech clips ("Pasta found. Slightly left.") are short WAV files. The server decides WHAT to
-  say and sends a "cue" message naming a clip; this file decides WHEN to play it, whether it
-  should interrupt what is already playing, and how loud it should be.
-- Guidance tones (the beeps that pan left/right while searching) are generated here from a
-  frequency, duration and repeat interval sent by the server.
-
-HOW IT FITS IN
---------------
-The device (Raspberry Pi in the camera body, or a laptop in sim mode) only captures video, reads
-buttons and plays audio. All the thinking happens on the laptop server (see README.md).
-``slr/device/main.py`` creates one ``AudioPlayer`` and hands it cues as they arrive.
-
-``CueScheduler`` is the pure part (FR-63; "FR-63" is a requirement number from the product spec,
-PRD.pdf): a higher-priority cue interrupts a lower one, cues with ``interrupt`` also cut off an
-equal-priority cue, and guidance cues never queue (a new one replaces any waiting one, and stale
-ones are dropped). "Pure" means it does no I/O at all: feed it cues and times, it answers with
-decisions. That makes it easy to unit test.
-
-Backends: ``sounddevice`` (one stereo stream; speech and tones are mixed in the callback, works
-on the Pi through ALSA and on laptops), ``aplay`` (clips only) and ``null`` (no sound; for tests
-and headless runs, clips still "finish" after their real duration).
-
-WORDS YOU WILL SEE
-------------------
-- WAV / PCM: an uncompressed audio file. "16-bit PCM" means each sample is a whole number from
-  -32768 to 32767 describing the speaker position at that instant.
-- sample rate: how many samples per second (22050 here). Higher = better quality, more data.
-- stereo / mono: two channels (left, right) vs one.
-- gain: a multiplier applied to the audio. 1.0 = unchanged, 0.5 = quieter, 0.0 = silence.
-- pan: where a sound sits between the left (-1) and right (+1) ear.
-- backend: an interchangeable "driver" that actually makes sound. Same interface, different
-  underlying library, so the rest of the code does not care which is in use.
-- callback: a function you hand to a library so it can call YOU back later (here: the sound
-  card asks "give me the next 512 samples" over and over).
-- thread: a second line of execution running at the same time as the main program. Audio is
-  time critical, so it runs on its own thread and must not wait for anything else.
-- lock: a "talking stick" that makes sure two threads do not touch the same data at the same
-  moment. ``with self._lock:`` grabs it, and releases it automatically at the end of the block.
-- dataclass: a Python shortcut for a class that is mostly a bundle of named fields.
-- numpy (np): a library for fast math on big arrays of numbers. Audio samples are numpy arrays.
-- priority: an integer from ``slr.common.protocol.PRIORITIES``; bigger numbers win.
-"""
 
 # Lets us write type hints like ``QueuedCue | None`` on older Python versions. Type hints are
 # notes about what kind of value a variable holds; Python does not enforce them, they are
@@ -81,17 +32,6 @@ SYSTEM = PRIORITIES["system"]
 # field, a readable repr, equality). The lines below are the fields with their default values.
 @dataclass
 class QueuedCue:
-    """One thing to say, waiting in line or currently playing.
-
-    Fields:
-    - clip: the clip's name, e.g. "pasta_found" (server-made clip) or "starting_up" (built in).
-    - priority: how important it is. Bigger beats smaller (see protocol.PRIORITIES).
-    - interrupt: True means "cut off a currently playing cue of the SAME priority too".
-    - cue_id: the server's number for this cue so we can report "cue started" back; None for
-      clips the device plays on its own (system clips).
-    - path: where the WAV file is on disk.
-    - queued_at: when it was submitted (filled in by the scheduler), used to drop stale directions.
-    """
 
     clip: str                    # clip name (server cache) or system clip key
     priority: int
@@ -223,16 +163,6 @@ class ToneState:
 
 
 def render_tone(state: ToneState, start: int, frames: int, rate: int, amp: float = 0.25) -> np.ndarray:
-    """Beeps of duration_ms every interval_ms, panned, with 5 ms fades to avoid clicks.
-
-    Generates the next chunk of the beep pattern as audio samples.
-    - state: the beep settings.
-    - start: how many samples have been generated so far (so the pattern continues seamlessly).
-    - frames: how many samples to produce now.
-    - rate: samples per second.
-    - amp: loudness of the beep (0..1).
-    Returns a (frames, 2) stereo array; all zeros (silence) when beeping is off.
-    """
     out = np.zeros((frames, 2), np.float32)
     if state.interval_ms is None:
         return out

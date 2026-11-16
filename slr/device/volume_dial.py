@@ -1,44 +1,3 @@
-"""Volume dial: MCP3002 reading, calibration curve, filtering, hysteresis (FR-44, FR-45, FR-46).
-
-WHAT THIS FILE DOES
--------------------
-Turns the position of a physical knob into a volume level from 0 (mute) to 10, and from that
-level into a loudness multiplier for the audio player. (FR-44..46 are requirement numbers from
-the product spec, PRD.pdf: calibration, steady readings, and the fallback buttons.)
-
-The dial is a variable resistor in a divider read by an MCP3002 (SPI). ``VolumeCurve`` maps raw
-counts to a 0..1 dial position through the three calibration points; ``VolumeFilter`` turns noisy
-samples into a steady 0..10 level. Both are pure and unit tested.
-
-HOW IT FITS IN
---------------
-``slr/device/main.py`` builds ``Mcp3002Reader`` + ``VolumeCurve`` + ``VolumeFilter`` and runs them
-on a ``DialThread``. The thread reports two things back: "apply this level now" (so the volume
-changes instantly) and, once the knob has stopped moving for a moment, "announce this level"
-(so the user hears "Volume 7" once, not ten times while turning). If there is no dial,
-``StepVolume`` offers the same behaviour for +/- keys or two buttons.
-
-WORDS YOU WILL SEE
-------------------
-- ADC: analogue-to-digital converter. The Pi cannot read a voltage directly; the MCP3002 chip
-  measures one and reports it as a number from 0 to 1023 ("raw counts", 10 bits). The MCP3002
-  has two input channels (CH0 and CH1).
-- SPI: a simple wiring scheme (4 wires) the Pi uses to talk to chips like the MCP3002.
-- voltage divider: a fixed resistor and the dial in series between 3.3 V and ground. The
-  voltage at the midpoint moves as the knob turns; that is what the ADC measures.
-- calibration: measuring the raw counts at the knob's minimum, middle and maximum once, so
-  the code can convert any reading to a position between 0 and 1 regardless of the exact parts.
-- median filter: take the last few readings and use the middle value. One wild reading
-  (electrical noise) cannot move the median, unlike an average.
-- hysteresis: a "sticky" boundary. Once at level 5, the reading must go clearly past the
-  5/6 border to become 6, so a knob sitting right on a border does not flicker 5-6-5-6.
-- settle time: how long the level must stay unchanged before it is announced.
-- dB (decibel): a logarithmic loudness unit; equal dB steps sound like equal steps to the ear.
-- gain: the multiplier applied to the audio samples (1.0 = full, 0.0 = silence).
-- thread: a second line of execution. The dial is sampled 20 times a second on its own thread.
-- Callable: type hint meaning "a function".
-- deque: a list with a maximum length that automatically drops the oldest item.
-"""
 
 # Allows modern type hints like ``int | None`` on older Python versions.
 from __future__ import annotations
@@ -70,13 +29,6 @@ def at_rail(raw: int) -> bool:
 
 
 def check_calibration_points(points: dict[str, int]) -> None:
-    """Validate measured min / mid / max readings before they are saved to device.yaml.
-
-    A real potentiometer may legitimately touch both rails (0 and 1023). A divider should touch
-    neither. But when only ONE end is at a rail and the other is not, the wiper is probably open
-    or shorted at that end; saving that point would squash most of the dial into a tiny range.
-    Raises ``ValueError`` with a user-facing message so ``calibrate_volume`` can abort safely.
-    """
     keys = ("raw_min", "raw_mid", "raw_max")
     low_rail = at_rail(points["raw_min"])
     high_rail = at_rail(points["raw_max"])
@@ -127,13 +79,6 @@ class VolumeCurve:
 
 
 def _fit_log(x0: float, x1: float, x2: float) -> Callable[[float], float] | None:
-    """Fit p = A + B*ln(x + C) through (x0, 0), (x1, 0.5), (x2, 1); mirrored if the curve bends
-    the other way. Returns None if no such curve exists (the points are exactly linear).
-
-    Returns a FUNCTION (position = f(raw)) rather than numbers, so VolumeCurve can just call it.
-    The maths: find the one horizontal shift C that makes a logarithm pass through all three
-    points, by bisection (repeatedly halving a search range, 200 times, in log space).
-    """
     d1, d2 = x1 - x0, x2 - x0
     ratio = d1 / d2
     # Middle point exactly halfway: the points are on a straight line, no log curve fits.
@@ -167,13 +112,6 @@ def _fit_log(x0: float, x1: float, x2: float) -> Callable[[float], float] | None
 
 
 def level_from_position(x_levels: float, prev: int | None, hyst_steps: float) -> int:
-    """Quantize 0..10 with hysteresis: stay at prev until the dial is hyst/2 past a boundary.
-
-    - x_levels: the knob position scaled to 0..10 (a float, e.g. 6.4).
-    - prev: the level we are currently at, or None on the very first reading.
-    - hyst_steps: the width of the sticky zone around each boundary, in level units.
-    Returns the new whole-number level.
-    """
     x_levels = min(max(x_levels, 0.0), LEVELS)
     # Plain rounding to the nearest level (floor(x + 0.5) rounds half up).
     raw = int(math.floor(x_levels + 0.5))
@@ -202,13 +140,6 @@ def level_to_gain(level: int, min_db: float, max_db: float) -> float:
 
 
 class VolumeFilter:
-    """Median filter + hysteresis + settle timer. add_sample returns (new_level, announce_level).
-
-    Feed it raw ADC readings as they arrive. It answers with two optional values:
-    - new_level: the level just changed to this (apply it to the audio right away), or None.
-    - announce_level: the knob has rested on this level for ``settle_ms`` and it has not been
-      announced yet (say "Volume N"), or None.
-    """
 
     def __init__(self, curve: VolumeCurve, cfg: VolumeConfig):
         """``curve`` converts raw to position; ``cfg`` is the volume section of device.yaml."""
@@ -308,13 +239,6 @@ class Mcp3002Reader:
         return f"{self.last_rx[0]:02x} {self.last_rx[1]:02x}"
 
     def read(self) -> int:
-        """Take one measurement and return it as 0..1023.
-
-        The MCP3002 protocol: send two bytes (start + single-ended + channel + MSB-first, then
-        a dummy byte) and receive two bytes back; the 10-bit answer is spread over the low two
-        bits of the first byte and the whole second byte. ``<<`` and ``|`` are bit operations
-        that reassemble it.
-        """
         # 0x68 = single-ended CH0, 0x78 = single-ended CH1; both ask for MSB-first output.
         cmd = 0x68 | (self.channel << 4)
         r = self.spi.xfer2([cmd, 0x00])
@@ -335,13 +259,6 @@ class DialThread:
 
     def __init__(self, reader: Mcp3002Reader, filt: VolumeFilter, sample_hz: float,
                  on_level: Callable[[int], None], on_announce: Callable[[int], None]):
-        """
-        - reader: the ADC to read.
-        - filt: the VolumeFilter to push readings through.
-        - sample_hz: readings per second.
-        - on_level: called with the new level whenever it changes.
-        - on_announce: called with a level once it has settled and should be spoken.
-        """
         self.reader = reader
         self.filt = filt
         self.period = 1 / sample_hz

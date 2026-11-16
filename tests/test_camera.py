@@ -1,9 +1,3 @@
-"""Camera freshness logic that does not need a physical webcam.
-
-The device must never send a picture that was already handed out (PRD 7.1). These tests build
-an ``OpenCVCamera`` without opening hardware and exercise the condition-variable helper that
-enforces that guarantee.
-"""
 
 import threading
 

@@ -1,39 +1,3 @@
-"""UDP frame channel, server side (PRD 7.1).
-
-Newest frame wins: the server keeps one pending slot. A frame older than the last one processed
-(same session) is dropped, and if several frames arrive while the detector is busy only the
-newest is processed. After processing, a small ack goes back to the address the frame came from.
-
-WHAT THIS FILE DOES
--------------------
-The Raspberry Pi sends camera pictures (JPEG files) to the laptop over the network. This file
-is the laptop's "mailbox" for those pictures. It:
-
-1. listens on a UDP port for incoming packets,
-2. unpacks each packet into a header (frame number, size, purpose...) and the JPEG bytes,
-3. keeps only the newest picture (old ones are useless for live guidance),
-4. hands that picture to a "processor" function (the detector + guidance engine in main.py),
-5. sends a tiny acknowledgement ("ack") back to the Pi so it knows how things are going.
-
-HOW IT FITS IN
---------------
-Pi (``slr/device/frame_sender.py``) --UDP--> ``FrameReceiver`` here --> ``main.py`` processes it.
-The packet format itself is defined in ``slr/common/protocol.py``.
-
-WORDS YOU WILL SEE
-------------------
-- UDP: a network "postcard" service. Each packet (a "datagram") is sent on its own with no
-  guarantee it arrives or arrives in order. It is fast and simple, which is exactly right for
-  live video where a late frame is worthless anyway.
-- datagram: one UDP packet.
-- ack: short for acknowledgement, a small reply saying "got frame N".
-- session id: a random number the Pi picks each time it starts, so the laptop can tell a
-  restart apart from the previous run (frame numbers start over from 0).
-- asyncio: Python's framework for doing many waiting-heavy tasks (network, timers) in one
-  thread. ``async def`` marks a function that can pause with ``await`` while waiting.
-- stale / superseded: a frame older than one already handled / a frame replaced by a newer one.
-- dataclass: a class that is just a bundle of named fields.
-"""
 
 from __future__ import annotations
 
@@ -60,14 +24,6 @@ class ReceivedFrame:
 
 @dataclass
 class ReceiverStats:
-    """Counters for the debug view, the session log and ``slr bench``.
-
-    received:   packets that parsed correctly.
-    processed:  frames actually run through the detector.
-    invalid:    packets that could not be parsed.
-    stale:      frames older than one already seen (dropped).
-    superseded: frames that were waiting but got replaced by a newer one before processing.
-    """
 
     received: int = 0
     processed: int = 0

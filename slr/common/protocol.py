@@ -1,49 +1,3 @@
-"""Wire protocol between device and server (PRD section 7).
-
-Frame channel (UDP): one datagram = fixed binary header + one JPEG. The server answers each
-processed frame with a small binary ack datagram.
-
-Control channel (WebSocket): JSON text messages with a ``type`` field.
-
-How it fits in
---------------
-The Raspberry Pi (device) and the laptop (server) are two separate computers talking over
-Wi-Fi. This file is the shared "language" they agree on, so both sides import it. Nothing in
-here touches the network itself; it only converts between Python objects and the bytes/text
-that travel over the wire. The actual sending and receiving lives in slr/device/frame_sender.py,
-slr/device/control_client.py and slr/server/frame_receiver.py, slr/server/main.py.
-
-Two channels are used:
-
-1. Video frames go over UDP. Think postcards: each one is sent on its own, fast, with no
-   guarantee it arrives and no automatic retry. That is fine for video, where a late frame is
-   useless anyway. Each postcard carries a small fixed-size binary header followed by one JPEG
-   picture. The server replies to each frame with a tiny "ack" (acknowledgement) so the device
-   can measure how many frames get through and how fast.
-
-2. Control messages (button presses, "say this clip", "start streaming") go over a WebSocket.
-   Think of an open phone line: messages are reliable, in order, and either side can talk at
-   any time. These messages are JSON text.
-
-Words you will see
-------------------
-- datagram: one UDP packet.
-- struct: Python's tool for packing numbers into a fixed binary layout (and reading them back).
-  The format string ``"!4sIIQBHHH"`` lists the fields: ``!`` = network byte order, ``4s`` = 4
-  raw bytes, ``I`` = 4-byte unsigned int, ``Q`` = 8-byte unsigned int, ``B`` = 1 byte,
-  ``H`` = 2-byte unsigned int, ``f`` = 4-byte float.
-- magic: a few fixed bytes at the start of a packet (``SLR1``, ``SLRA``) so the receiver can
-  tell at a glance that the packet is one of ours and which kind it is.
-- JSON: a text format for structured data, like ``{"type": "cue", "cue_id": 7}``.
-- hash: a short fingerprint of some data (here SHA-256). If two fingerprints match, the data is
-  the same. Used so the device and server can check they have the same set of audio clips
-  without sending them all.
-- dataclass(frozen=True): a simple container for data that cannot be changed after creation.
-- ``& 0xFFFFFFFF``: bitwise AND with all-ones; keeps only the low 32 bits of a number so it
-  fits into a 4-byte field even if the counter has grown beyond that.
-- ``**fields``: lets a function accept any number of named arguments and collects them in a
-  dictionary; ``{**a, **b}`` merges two dictionaries into a new one.
-"""
 
 from __future__ import annotations
 
@@ -88,17 +42,6 @@ class FrameTooLarge(ProtocolError):
 
 @dataclass(frozen=True)
 class FrameHeader:
-    """The information that travels in front of each JPEG in a frame packet.
-
-    - ``frame_id``: counts up by one per frame, so acks can be matched to frames.
-    - ``session_id``: random number chosen when the device boots; lets the server ignore stale
-      packets from a previous run.
-    - ``capture_ts_ms``: the device's clock, in milliseconds, when the picture was taken. Used
-      to measure latency.
-    - ``purpose``: PURPOSE_FIND or PURPOSE_IDENTIFY (see above).
-    - ``burst_id``: identify mode sends a short burst of frames; this number groups them.
-    - ``width``, ``height``: picture size in pixels (0 if unknown).
-    """
 
     frame_id: int
     session_id: int

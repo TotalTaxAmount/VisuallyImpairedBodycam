@@ -1,28 +1,3 @@
-"""Adaptive JPEG quality (PRD 7.1) and one-in-flight pacing.
-
-What is a test file?
-    pytest runs every function whose name starts with ``test_``. Each one checks one
-    behavior and fails loudly if it is wrong.
-
-What is being tested here?
-    ``slr/device/frame_sender.py`` runs on the Pi and sends camera frames to the laptop.
-      * ``JpegQuality``: a UDP packet can only hold so many bytes. If a compressed frame
-        is too big, the sender lowers the JPEG quality (75 -> 65 -> 55 ...) until it
-        fits, and slowly raises it again when frames become small enough.
-      * ``FrameSender``: sends ONE frame at a time and waits for the laptop's "ack"
-        (acknowledgement) before sending the next, so a slow Wi-Fi link never fills up
-        with stale pictures. Identify mode asks for a short "burst" of N frames and then
-        streaming stops by itself.
-    "PRD 7.1" is a section of the product spec, PRD.pdf.
-
-Words you will see:
-    fake encoder  A stand-in for the real JPEG compressor. Its output size is a simple
-                  function of the quality number, so the test can predict exactly what
-                  the quality logic will do.
-    async test    A test written with ``async def``; pytest-asyncio runs it in an event
-                  loop so it can ``await`` real network sends and receives on localhost.
-    assert        "Check that this is true; if not, the test fails."
-"""
 
 import asyncio
 import socket

@@ -1,32 +1,3 @@
-"""Shopping list: ordered class names with pending/found status, persisted to YAML (FR-1..6).
-
-WHAT THIS FILE DOES
--------------------
-The shopper's list lives in a small text file (``data/shopping_list.yaml``). This file reads it,
-lets other code add / remove / reset items, and writes it back safely. Every item has a name
-(a model "class id" like ``tomato_sauce``) and a status: pending (still to find) or found.
-
-Item names are not limited to the presets. With a ``Catalog`` (the normal server setup), a name
-the catalog does not know is created as a user item with a generated prompt; ``data/catalog_user.yaml``
-keeps it for next time. The old strict mode (a plain id -> spoken dict) is still supported for
-tests and old callers.
-
-HOW IT FITS IN
---------------
-Three things edit the list: the command line (``slr list add pasta``), the browser page from
-``list_web.py``, and the guidance engine when it checks an item off. The server watches the
-file's modification time so edits made from the command line are picked up while it runs.
-
-WORDS YOU WILL SEE
-------------------
-- FR-1..6: requirement numbers in the product spec, ``PRD.pdf``.
-- YAML: a human-friendly text format for data (indentation and ``key: value`` lines).
-- class id: the internal name the detector uses for an item, e.g. ``tomato_sauce``. The
-  "spoken name" is what we say out loud, e.g. "tomato sauce". ``known`` maps id -> spoken name.
-- atomic write: write to a temporary file first, then rename it over the real file in one step,
-  so a crash halfway through can never leave a half-written list.
-- mtime: a file's "modified time" as recorded by the operating system.
-"""
 
 from __future__ import annotations
 
@@ -47,13 +18,6 @@ class ListError(ValueError):
 
 
 def normalize_name(name: str, known: dict[str, str] | Catalog) -> str:
-    """Accept a class id or its spoken name, case-insensitively; return the class id.
-
-    name:  what the user typed, e.g. "Tomato Sauce", "tomato_sauce" or "tomato sauce".
-    known: dict of class id -> spoken name, or a Catalog. A Catalog also understands aliases.
-    Raises ListError if nothing matches. (``ShoppingList.add`` creates new user items when a
-    Catalog is supplied; this function is the strict lookup used by remove.)
-    """
     # A Catalog knows ids, spoken names and aliases.
     if isinstance(known, Catalog):
         item = known.resolve(name)

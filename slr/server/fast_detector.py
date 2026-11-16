@@ -1,54 +1,8 @@
-"""Fast zero-shot grocery detector: YOLO-World boxes + CLIP verification + EgoHands hands.
-
-This is the server-side port of ``p6k_egohands/scripts/infer_fast.py``. It runs
-in-process, once, in the server's detector thread. No subprocess is started per
-frame.
-
-WHAT CHANGED IN PHASE 1
------------------------
-The old pipeline classified each crop against a fixed list of 29 labels with a softmax.
-Softmax always picks something, so "not on the list" had to be faked with reject classes and
-a hand-maintained YOLO-keyword compatibility map. That map is gone.
-
-The detector now asks one question per item on the shopping list:
-
-    "does this crop match this item?"
-
-Each item has its own CLIP vector (its prompts, averaged). Similarity is a plain cosine
-score, not a probability. An item is accepted when its score clears ``fast_item_min_score``;
-when two or more items are on the list, the winner must also lead the runner-up by
-``fast_item_margin``. A close call produces no detection at all, which is safer than naming
-the wrong product.
-
-Prompt quality is what makes this work. Every item ships several prompts, and a box that
-YOLO calls a "can" is also compared with "a can of Coke" built from that label. The label is
-never emitted as an item; it only chooses which prompt text to use.
-
-One frame goes through:
-
-1. YOLO-World proposes generic product boxes (can, bottle, box, bag...).
-2. Each box is expanded by 10%, cropped, and padded to a square with grey.
-3. CLIP embeds the crop and compares it with the current list's prompt vectors.
-4. ``choose_item`` applies the threshold and margin; rejected boxes are dropped.
-5. Class-aware NMS removes duplicate boxes.
-6. EgoHands adds ``hand`` boxes, which are kept for the guidance engine.
-
-Heavy packages (``torch``, ``transformers``, ``ultralytics``, OpenCV, Pillow) are
-imported lazily so the Raspberry Pi never imports this module.
-
-WORDS YOU WILL SEE
-------------------
-- cosine similarity: the angle between two CLIP vectors, -1..1. Roughly 0.25-0.40 for a
-  match, lower for an unrelated product. It is not a probability.
-- prompt bank: the text vectors for the items currently on the shopping list. It is rebuilt
-  only when the list (or a prompt) changes.
-- threshold / margin: the two acceptance numbers, both calibrated by
-  ``training/calibrate_items.py`` (see docs/clip-item-verification.md).
-"""
 
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from dataclasses import dataclass, field
 from typing import Callable, Sequence
@@ -60,6 +14,10 @@ from slr.common.config import ModelConfig, ServerConfig
 from slr.common.types import Detection
 from slr.server.detector import pick_device
 from slr.server.grocery_taxonomy import DETECTOR_CLASSES, HAND_CLASS
+
+# Ultralytics checks for internet access on import and can post anonymous analytics. This is
+# an offline product: set the switch before the package is imported anywhere in the server.
+os.environ.setdefault("YOLO_OFFLINE", "1")
 
 log = logging.getLogger(__name__)
 
@@ -146,22 +104,26 @@ def class_aware_nms(products: list[dict], iou_threshold: float) -> list[dict]:
     return kept
 
 
+def top_candidates(crops: list[np.ndarray], candidates: list[dict],
+                   limit: int) -> tuple[list[np.ndarray], list[dict]]:
+    """Keep the ``limit`` boxes YOLO was most confident about.
+
+    CLIP is linear in the number of crops, so a dense shelf with 80 boxes would otherwise
+    spend ~160 ms naming them. The boxes dropped here are the ones the detector itself was
+    least sure about; the confinement of the shopping list still decides what is named.
+    """
+    if limit <= 0 or len(crops) <= limit:
+        return crops, candidates
+    order = sorted(range(len(crops)), key=lambda i: candidates[i]["detector_score"],
+                   reverse=True)[:limit]
+    return [crops[i] for i in order], [candidates[i] for i in order]
+
+
 # --------------------------------------------------------------------------- prompt bank
 
 
 @dataclass(frozen=True)
 class PromptBank:
-    """CLIP text vectors for the items currently on the shopping list.
-
-    ids:        the item ids, in the same order as the rows of every matrix.
-    min_scores: the acceptance threshold for each item (the catalog entry's own value, or
-                the global setting).
-    any:        ``(n_items, dim)`` vectors averaged over all of an item's prompts.
-    by_label:   for each YOLO box label ("can", "bottle", ...), ``(n_items, dim)`` vectors
-                built from the curated prompts plus "a can of X". A crop labelled ``can``
-                is scored against this matrix, so the prompt matches what is visible.
-    key:        identity of the inputs, used to avoid rebuilding on every frame.
-    """
 
     ids: tuple[str, ...]
     min_scores: tuple[float, ...]
@@ -258,13 +220,6 @@ def score_crops(image_features: np.ndarray, bank: PromptBank,
 
 def choose_item(scores: np.ndarray, ids: Sequence[str], min_scores: Sequence[float],
                 margin: float) -> tuple[str, float] | None:
-    """Pick the list item this crop matches, or None.
-
-    Rules:
-    - the best score must clear that item's own threshold;
-    - with two or more items, it must also lead the runner-up by ``margin``. A close call
-      returns None: saying nothing is safer than naming the wrong product.
-    """
     if not ids or len(scores) == 0:
         return None
     order = np.argsort(scores)[::-1]
@@ -286,6 +241,22 @@ class FastGroceryDetector:
 
     def __init__(self, cfg: ServerConfig, m: ModelConfig):
         """Load both TensorRT engines and CLIP once. Runs in the detector thread."""
+        # Prefer a local copy of CLIP so a startup never touches the network. The download is
+        # a one-time setup step (`python models/download_clip.py`).
+        clip_source = m.fast_clip_model
+        clip_local = False
+        if m.fast_clip_dir:
+            local_dir = cfg.path(m.fast_clip_dir)
+            if local_dir.is_dir():
+                clip_source = str(local_dir)
+                clip_local = True
+                # Defense in depth: even a library that ignores local_files_only must not
+                # reach the Hub while the server is running.
+                os.environ.setdefault("HF_HUB_OFFLINE", "1")
+                os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+            else:
+                log.warning("CLIP local folder not found (%s); using %s (may need internet)",
+                            local_dir, m.fast_clip_model)
         from transformers import CLIPModel, CLIPProcessor
         from ultralytics import YOLO
 
@@ -334,11 +305,39 @@ class FastGroceryDetector:
                 )
             self.hand_model = YOLO(str(self.hand_path))
 
-        self.clip_processor = CLIPProcessor.from_pretrained(m.fast_clip_model)
-        self.clip_model = CLIPModel.from_pretrained(m.fast_clip_model).to(self.device).eval()
+        try:
+            self.clip_processor = CLIPProcessor.from_pretrained(
+                clip_source, local_files_only=clip_local)
+            self.clip_model = CLIPModel.from_pretrained(
+                clip_source, local_files_only=clip_local).to(self.device).eval()
+        except Exception as e:
+            if clip_local:
+                raise ValueError(
+                    f"the local CLIP copy at {clip_source} is incomplete or unreadable; "
+                    "run `python models/download_clip.py --force` while online"
+                ) from e
+            raise
         self.clip_half = bool(m.fast_clip_half and self.device.startswith("cuda"))
         if self.clip_half:
             self.clip_model = self.clip_model.half()
+        log.info("CLIP loaded from %s%s", clip_source,
+                 " (offline)" if clip_local else " (Hub/cache)")
+
+        # Optional TensorRT engine for the image encoder. Text prompts stay in PyTorch: they
+        # are embedded once per list change, so they cost nothing per frame.
+        self.clip_engine = None
+        if m.fast_clip_engine:
+            engine_path = cfg.path(m.fast_clip_engine)
+            if not engine_path.is_file():
+                log.warning("CLIP TensorRT engine not found (%s); using PyTorch CLIP",
+                            engine_path)
+            else:
+                try:
+                    from slr.server.clip_engine import ClipEngine
+
+                    self.clip_engine = ClipEngine(engine_path, m.fast_clip_batch, self.device)
+                except Exception:
+                    log.exception("CLIP TensorRT engine failed to load; using PyTorch CLIP")
 
         # Acceptance numbers (see docs/clip-item-verification.md and the calibration report).
         self.min_score = float(m.fast_item_min_score)
@@ -403,7 +402,19 @@ class FastGroceryDetector:
         return features.float().cpu().numpy()
 
     def _embed_crops(self, crops: list[np.ndarray]) -> np.ndarray:
-        """CLIP image vectors, normalized, shape ``(n_crops, dim)``."""
+        """CLIP image vectors, normalized, shape ``(n_crops, dim)``.
+
+        Uses the TensorRT engine when it loaded; otherwise the PyTorch CLIP path. A runtime
+        engine failure disables the engine for the rest of the process and falls back, so a
+        driver hiccup degrades speed instead of stopping the product.
+        """
+        if self.clip_engine is not None:
+            try:
+                return self.clip_engine.encode(crops)
+            except Exception:
+                log.exception("CLIP TensorRT inference failed; using PyTorch CLIP from now on")
+                self.clip_engine = None
+
         import cv2
         import torch
         import torch.nn.functional as F
@@ -477,10 +488,12 @@ class FastGroceryDetector:
             if crop is None:
                 continue
             crops.append(crop)
-            candidates.append({"box": [x1, y1, x2, y2], "detector_label": detector_label})
+            candidates.append({"box": [x1, y1, x2, y2], "detector_label": detector_label,
+                               "detector_score": float(score)})
 
         if not crops:
             return []
+        crops, candidates = top_candidates(crops, candidates, self.m.fast_clip_max_crops)
         features = self._embed_crops(crops)
         scores = score_crops(features, bank, [c["detector_label"] for c in candidates])
 

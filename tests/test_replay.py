@@ -1,23 +1,3 @@
-"""Replay regression test (FR-73): recorded frames + scripted controls -> cue timeline.
-
-What is a test file?
-    pytest runs every function whose name starts with ``test_``. Each one checks one
-    behavior and fails loudly if it is wrong.
-
-What is being tested here?
-    "Replay" (``slr/server/replay.py``, command ``slr replay``) feeds a folder of recorded
-    frames and a script of button presses through the real server logic, without a camera
-    or a device, and produces a timeline of what the device would have said and when.
-    These tests check that the Find flow and the Identify flow produce the expected
-    sequence of spoken cues. FR-73 is a requirement number from the product spec, PRD.pdf.
-
-Words you will see:
-    fixture       A helper pytest builds for the test; ``frames_dir`` and
-                  ``scripted_detector`` come from tests/conftest.py.
-    timeline      A list of dictionaries, one per event ("cue" = something spoken,
-                  "stream" = camera streaming turned on or off), each with a time ``t``.
-    assert        "Check that this is true; if not, the test fails."
-"""
 
 import json
 

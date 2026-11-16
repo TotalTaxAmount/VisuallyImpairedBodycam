@@ -1,25 +1,3 @@
-"""Tests for the shopping list (``slr/server/session.py``).
-
-What is a test file?
-    pytest runs every function whose name starts with ``test_``. Each one checks one
-    behavior and fails loudly if it is wrong.
-
-What is being tested here?
-    ``ShoppingList`` keeps the user's list of items in a small YAML file on the laptop
-    (normally data/shopping_list.yaml). It must:
-      * accept preset item names and, with a Catalog, create a new item for free text,
-      * understand both the internal id ("tomato_sauce") and the spoken name
-        ("tomato sauce"), in any capitalization,
-      * remember which items are already found, and which one is "current",
-      * notice when the file was edited by someone else (the CLI or the web editor).
-
-Words you will see:
-    fixture       A helper that pytest builds before each test. ``lst`` below gives every
-                  test a fresh, empty shopping list stored in a temporary folder.
-    tmp_path      A temporary folder provided by pytest, deleted after the test.
-    pytest.raises A block that PASSES only if the code inside raises the named error.
-    assert        "Check that this is true; if not, the test fails."
-"""
 
 import pytest
 
@@ -95,7 +73,8 @@ def test_changed_on_disk_detects_external_edit(lst, tmp_path):
     assert not lst.changed_on_disk()
     # Simulate "someone else" (the CLI or web editor) writing the same file.
     other = ShoppingList(tmp_path / "shopping_list.yaml", KNOWN)
-    import os, time
+    import os
+    import time
     other.add("rice")
     # Change detection uses the file's modification time. Two writes within the same clock
     # tick could look identical, so push the time forward 5 seconds to make the test reliable.

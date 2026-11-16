@@ -1,39 +1,3 @@
-"""`slr` command line: sim, server, device, list, bench, replay, clips, voice.
-
-How it fits in
---------------
-This is the front door of the whole project. When you type ``slr sim`` or ``slr list add pasta``
-in a terminal, Python starts here. The file does three things:
-
-1. ``build_parser`` describes every command and option so Python can understand what you typed
-   (and print ``--help`` text).
-2. The ``cmd_*`` functions each carry out one command by loading the config files and calling
-   into the real code in slr/server, slr/device, slr/sim.py, slr/bench.py.
-3. Hardware helpers for the Raspberry Pi: ``calibrate_volume``, ``test_adc``,
-   ``test_controls`` and ``test_camera``.
-
-The README's "Command reference" table lists what each command is for.
-
-Words you will see
-------------------
-- argparse: Python's standard library for reading command-line arguments. A "subparser" is a
-  sub-command such as ``sim`` or ``list``; each gets its own options.
-- ``args``: the object argparse hands back, with one attribute per option (``args.camera``).
-- asyncio / coroutine: the server and device are written with ``async`` functions so they can
-  wait for the network, camera and audio at the same time. ``asyncio.run(...)`` starts such a
-  function and runs it to completion. A "coroutine" is the not-yet-started async call.
-- logging: the standard way to print timestamped status messages; ``-v`` makes it chattier.
-- lazy import: ``from x import y`` written inside a function instead of at the top. It makes
-  ``slr --help`` and the light commands start fast, because heavy libraries (the neural
-  network, camera, audio) are only loaded by the command that needs them.
-- stderr: the terminal's separate channel for error messages (``file=sys.stderr``).
-- sys.exit(2): stop the program with exit code 2, which scripts can read as "bad input".
-- raise SystemExit("msg"): same as printing the message and exiting with an error.
-- GPIO: the Raspberry Pi's input/output pins; ADC / MCP3002: the chip that reads the volume
-  dial; FR-xx: requirement numbers from the product spec, PRD.pdf.
-- regular expression (re): a pattern language for finding text, used here to find
-  ``raw_min: 399`` lines in device.yaml and replace just the number.
-"""
 
 from __future__ import annotations
 
@@ -46,8 +10,14 @@ import sys
 import time
 from pathlib import Path
 
-from slr.common.config import (ConfigError, default_config_dir, load_catalog,
-                               load_controls_config, load_device_config, load_server_config)
+from slr.common.config import (
+    ConfigError,
+    default_config_dir,
+    load_catalog,
+    load_controls_config,
+    load_device_config,
+    load_server_config,
+)
 
 
 def _setup_logging(verbose: bool) -> None:
@@ -185,15 +155,14 @@ def cmd_list(args) -> None:
 
 
 def cmd_voice(args) -> None:
-    """``slr voice download-model|hear``: voice commands for the list page ("add chips").
-
-    - download-model: fetch the offline speech models (one time, needs internet): Vosk for
-      commands and known items, Whisper for new item names.
-    - hear: run a WAV file or a typed sentence through recognition and parsing and print what
-      would happen, without changing the list. Useful when a word keeps being misheard.
-    """
-    from slr.server.voice import (VoiceAssistant, download_model, download_whisper, fix_dictation,
-                                  load_aliases, parse)
+    from slr.server.voice import (
+        VoiceAssistant,
+        download_model,
+        download_whisper,
+        fix_dictation,
+        load_aliases,
+        parse,
+    )
 
     cfg = load_server_config(args.config_dir)
     if args.voice_cmd == "download-model":
@@ -313,16 +282,14 @@ def _sample_image() -> str:
 
 
 def cmd_clips(args) -> None:
-    """``slr clips build|build-system|download-voice``: create the speech audio files.
-
-    Speech is generated once with a text-to-speech (TTS) engine and saved as audio clips, so
-    at run time the device just plays files (fast, works offline).
-    - download-voice: fetch the Piper voice model (one time, needs internet).
-    - build-system: render the clips the device needs with no server ("starting up", ...).
-    - build: pre-render every phrase for every item class into the server's clip cache.
-    """
-    from slr.server.clips import (ClipStore, PhraseCatalog, build_system_clips, download_voice, make_tts,
-                                  voice_tag)
+    from slr.server.clips import (
+        ClipStore,
+        PhraseCatalog,
+        build_system_clips,
+        download_voice,
+        make_tts,
+        voice_tag,
+    )
     from slr.server.session import ShoppingList
 
     cfg = load_server_config(args.config_dir)
@@ -354,15 +321,6 @@ def cmd_clips(args) -> None:
 
 
 def calibrate_volume(dcfg, config_dir: Path) -> None:
-    """FR-44: record raw ADC readings at dial min / middle / max into config/device.yaml.
-
-    The user is asked to turn the dial to each position and press Enter; 40 quick readings are
-    taken and their median (middle value, immune to the odd glitch) is saved. The three numbers
-    are then written back into device.yaml in place, leaving the rest of the file untouched.
-
-    - ``dcfg``: device config (for the SPI/ADC wiring).
-    - ``config_dir``: folder containing device.yaml to update.
-    """
     import statistics
 
     from slr.device.volume_dial import Mcp3002Reader, check_calibration_points
@@ -461,13 +419,6 @@ def test_adc(dcfg) -> None:
 
 
 def test_controls(dcfg, ccfg) -> None:
-    """FR-76: live readings of every button, the mode switch and the volume dial.
-
-    Prints one constantly-updating line in the terminal showing each button (DOWN/up), the two
-    mode switch wires and the decoded position, the raw dial reading with its SPI bytes and
-    voltage, and any events the button logic produced (short press, long press, ...). Stop with
-    Ctrl+C.
-    """
     from slr.device.controls import GpioControls
     from slr.device.volume_dial import Mcp3002Reader, VolumeCurve, VolumeFilter
 

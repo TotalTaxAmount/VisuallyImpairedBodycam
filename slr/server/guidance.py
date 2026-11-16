@@ -1,95 +1,9 @@
-"""Guidance engine: detections and controls in, audio cues out (PRD 8.2 to 8.4).
-
-PURE: no I/O, no clock, no randomness. Every function takes the current time as an argument,
-so the same inputs always give the same outputs and the tests are deterministic.
-
-    state, effects = step(state, event, now, cfg)
-
-Events are ``Control`` (a button / switch event), ``Frame`` (detections from one processed
-camera frame) and ``Tick`` (time passed; drives timeouts). Effects are ``Say`` (speak a phrase
-from config/phrases.yaml), ``Tone`` (start/update/stop the panned guidance beep) and ``Stream``
-(start/stop the device's camera stream).
-
-Say effects carry class ids, never spoken names. The phrase catalog turns them into words.
-
-=====================================================================================
-THE BIG PICTURE (read this first if you are new to the code)
-=====================================================================================
-
-This file is the "brain" of the product. It decides WHAT TO SAY to the shopper based on what
-the camera sees and which buttons were pressed. It does not talk to the camera, the network or
-the speaker itself; other files do that and simply call ``step`` here.
-
-It is written as a STATE MACHINE. Think of a board game token sitting on one of a few squares
-(the "modes"). Every time something happens (an "event") the token may hop to another square and
-some "effects" (speech, beeps, camera on/off) are produced along the way.
-
-The modes (squares):
-
-- STANDBY       The mode switch on the camera body is OFF. With ``stream_in_off`` the camera
-                and detector keep running as a silent monitor. Only explicit list edits
-                (``toggle_found``) and Identify speak.
-- IDLE          Switched on, waiting. The shopper can browse the list, press Enter to search,
-                or press Identify.
-- SEARCHING     Camera is streaming, looking for the current list item. Nothing found yet.
-- GUIDING       The item has been spotted. We say "left / right / eye level..." and beep.
-- WITHIN_REACH  The item is big and centered in the frame: it is at arm's length. Pressing
-                Enter now checks it off the list.
-- IDENTIFYING   A short burst of frames is being analysed to answer "what am I holding?".
-                Afterwards we go back to where we were.
-
-The events (things that happen):
-
-- Control(event, value)   A button/switch on the device: "enter", "next_item", "prev_item",
-                          "identify", "mode_on", "mode_off", "help", "status", "volume_set",
-                          "shutdown".
-- Frame(detections, ...)  The object detector has looked at one camera picture and this is the
-                          list of boxes it found (each box = class name + confidence + position).
-                          It also carries ``motion``: how far the whole picture moved since the
-                          previous frame, so the engine can tell a head turn from a lost item.
-- Tick()                  Nothing happened, but time passed. Used to notice time-outs ("I lost
-                          the item", "I still don't see it").
-
-The effects (things we ask other code to do):
-
-- Say(key, params)        Speak the phrase named ``key`` from ``config/phrases.yaml``, filling
-                          in ``params`` (like the item name).
-- Tone(pan, interval_ms)  Play / update / stop the parking-sensor style beep. ``pan`` is -1
-                          (left ear) to +1 (right ear). ``interval_ms=None`` means stop.
-- Stream(on, purpose)     Switch the device camera stream on or off.
-
-Everything is IMMUTABLE: we never modify a ``State`` in place. Instead ``replace(state, ...)``
-returns a fresh copy with some fields changed. That is what makes the engine easy to test and
-reason about: old states are never corrupted by accident.
-
-WORDS YOU WILL SEE
-------------------
-- dataclass: a class that is just a bundle of named fields. ``@dataclass(frozen=True)`` makes it
-  read-only (you cannot change a field after creation; use ``replace`` to get a changed copy).
-- Enum: a fixed set of named constants (``Mode.IDLE`` etc.).
-- type hints like ``x: float`` or ``-> State``: notes about what type a value is. Python does
-  not enforce them; they are documentation for people and tools.
-- ``str | None``: "a string, or nothing".
-- tuple: an immutable list, written ``(a, b, c)``. ``tuple[Detection, ...]`` = "a tuple of any
-  number of Detections".
-- Detection: one box found by the detector (see ``slr/common/types.py``). ``.cls`` is the class
-  name (e.g. "pasta"), ``.conf`` is the detector's confidence 0..1, ``.cx/.cy`` the box center,
-  ``.h`` the box height. All positions are fractions of the frame (0 = left/top, 1 = right/bottom).
-- confidence: how sure the detector is, from 0 (guess) to 1 (certain). For CLIP product boxes
-  this is a cosine similarity, so a good match is around 0.30, not 0.90; hand boxes use the
-  EgoHands probability. The thresholds below are set per source.
-- IoU (intersection over union): how much two boxes overlap, 0 = none, 1 = identical.
-- hysteresis: a deliberate "stickiness" so a value hovering around a boundary does not flip
-  back and forth. We only change our mind once it is clearly past the line.
-- cfg / GuidanceConfig: all the tunable numbers from the ``guidance:`` section of
-  ``config/server.yaml`` (thresholds, time-outs, tone settings).
-- FR-xx: requirement numbers from the product spec, ``PRD.pdf``.
-"""
 
 from __future__ import annotations
 
 # Counter counts how many times each value appears (used for the identify vote).
 from collections import Counter
+
 # dataclass/field define simple record classes; replace makes a modified copy of one.
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -151,16 +65,6 @@ class Control:
 
 @dataclass(frozen=True)
 class Frame:
-    """The detector's results for one camera picture.
-
-    detections: every box the detector found in this picture.
-    purpose:    "find" (normal search stream) or "identify" (a burst for Identify mode).
-    burst_id:   which identify burst this frame belongs to; 0 for find frames. Lets us ignore
-                late frames from an older burst.
-    motion:     estimated global camera motion since the previous frame, as a fraction of the
-                frame (0 = still). The camera is worn on the body, so this says how fast the
-                shopper is turning / walking. Server-side estimation only; the Pi sends none.
-    """
 
     detections: tuple[Detection, ...] = ()
     purpose: str = "find"
@@ -185,13 +89,6 @@ Event = Union[Control, Frame, Tick]
 
 @dataclass(frozen=True)
 class Say:
-    """Speak a phrase.
-
-    key:       the phrase name in ``config/phrases.yaml`` (e.g. "found", "direction").
-    params:    values to fill into the phrase text, e.g. ``{"item": "pasta"}``. Item values are
-               class ids; the phrase catalog turns them into spoken names.
-    interrupt: True = cut off whatever is being spoken right now and say this instead.
-    """
 
     key: str
     # ``field(default_factory=dict)`` gives each Say its own fresh empty dict as the default.
@@ -201,13 +98,6 @@ class Say:
 
 @dataclass(frozen=True)
 class Tone:
-    """Guidance beep. interval_ms None means stop.
-
-    pan:         where the beep sits in the headphones: -1 = fully left, 0 = center, +1 = right.
-    interval_ms: time between beeps. Shorter = closer / more centered. None = stop beeping.
-    freq_hz:     pitch of the beep.
-    duration_ms: length of each individual beep.
-    """
 
     pan: float = 0.0
     interval_ms: int | None = None
@@ -217,13 +107,6 @@ class Tone:
 
 @dataclass(frozen=True)
 class Stream:
-    """Turn the device's camera stream on or off.
-
-    on:       True to start streaming frames to the laptop, False to stop.
-    purpose:  "find" or "identify" (the device tags every frame with it).
-    burst:    for identify: send exactly this many frames then stop. None = keep streaming.
-    burst_id: number that identifies this particular burst.
-    """
 
     on: bool
     purpose: str = "find"
@@ -248,31 +131,6 @@ def say(key: str, interrupt: bool = False, **params) -> Say:
 
 @dataclass(frozen=True)
 class Tracking:
-    """Everything about the current find-mode target. Reset on every new search / loss.
-
-    history:         the last few frames' sighting of the target (a Detection or None if the
-                     target was not in that frame). Used to decide "stable" sightings.
-    last_seen_at:    time the target was last seen (for the lost time-out).
-    last_box:        the most recent box of the target (helps follow the same box next frame).
-    h_dir / v_zone:  the current horizontal direction word and vertical zone.
-    said_h / said_v: the direction / zone we last SPOKE (so we only repeat on change or timer).
-    said_at:         when we last spoke a direction.
-    reach_since:     when the box first looked "within reach" (it must hold for a moment).
-    tone:            the (pan, interval) of the beep currently playing, so we only send updates
-                     when it changes noticeably.
-    closer_ref_h:    reference box height for the "getting closer" cue.
-    closer_said_at:  when we last said "getting closer".
-    hand_said / hand_said_at: the hand cue we last spoke and when (within reach only).
-    hand_touch_since: when the hand first covered the item (must hold for a moment).
-    hand_offset:     (item center - hand center) recorded while both were visible. Combined
-                     with the live hand box this predicts where the item is when the hand
-                     hides it, and it follows the hand when the camera moves.
-    hand_ratio:      item height / hand height at that moment, so the ghost keeps its size.
-    ghost_box:       predicted item box while the hand covers it (None when not hidden).
-    ghost_since:     when the ghost was created, for the ``hand_ghost_max_s`` limit.
-    motion_until:    the camera was moving until this time. While set, a missing item is not
-                     treated as lost (the wearer is turning / walking).
-    """
 
     history: tuple[Detection | None, ...] = ()
     last_seen_at: float | None = None
@@ -298,15 +156,6 @@ class Tracking:
 
 @dataclass(frozen=True)
 class Identify:
-    """Bookkeeping for one Identify burst ("what am I holding?").
-
-    burst_id:   which burst we are waiting for (frames from other bursts are ignored).
-    started_at: when the burst began (for the time-out).
-    resume:     the mode to go back to afterwards (e.g. continue a search that was running).
-    picks:      per frame, the best candidate (class, confidence) or None if nothing was seen.
-    seen:       per frame, every confident item candidate (class, confidence). This is used for
-                the multi-object answer; ``picks`` is kept for the single-object vote.
-    """
 
     burst_id: int
     started_at: float
@@ -317,22 +166,6 @@ class Identify:
 
 @dataclass(frozen=True)
 class State:
-    """The complete memory of the engine. One of these exists at a time; ``step`` returns a new one.
-
-    mode:               which square the token is on (see ``Mode``).
-    items:              the shopping list (name + pending/found).
-    index:              which list item is current (0 = first).
-    target:             class id being searched for, or None.
-    search_ref:         when the search started / target last seen while SEARCHING, for the
-                        "I don't see X" reminder.
-    not_found_said_at:  when we last said "I don't see X".
-    track:              see ``Tracking``.
-    other_history:      last few frames' "some other list item is centered" sightings (FR-20).
-    wrong_item_said_at: when we last said "that's Y, not X".
-    identify:           see ``Identify``; None when not identifying.
-    burst_counter:      increments per identify burst to make unique burst ids.
-    volume:             last volume level reported by the device (just recorded).
-    """
 
     mode: Mode = Mode.STANDBY
     items: tuple[ListItem, ...] = ()
@@ -383,13 +216,6 @@ def with_items(state: State, items: tuple[ListItem, ...] | list[ListItem], index
 
 
 def _zone_with_hysteresis(zone_fn, value: float, prev: int | None, hyst: float) -> int:
-    """Only leave the previous zone once the value is ``hyst`` past the boundary.
-
-    zone_fn: a function that maps a number to a zone index (0, 1, 2...).
-    value:   the number to classify.
-    prev:    the zone we were in last time (None = first time, no stickiness).
-    hyst:    how far past the boundary the value must be before we switch zones.
-    """
     raw = zone_fn(value)
     if prev is None or raw == prev:
         return raw
@@ -447,15 +273,6 @@ def pick_hand(dets: tuple[Detection, ...], cfg: GuidanceConfig) -> Detection | N
 
 
 def hand_on_item(hand: Detection, item: Detection, cfg: GuidanceConfig) -> bool:
-    """True when the hand covers the item.
-
-    Three ways to count, because the two boxes can be very different sizes:
-    - the hand's center is inside the item box (a big item, a small hand),
-    - the hand box is mostly over the item (a hand about the item's size), or
-    - the item is mostly hidden behind the hand (a small item, a big hand).
-    The last one matters for small products: a hand can cover a can completely while the
-    hand box is much larger, so an "overlap / hand area" test alone would miss the grab.
-    """
     ix = max(0.0, min(hand.x2, item.x2) - max(hand.x1, item.x1))
     iy = max(0.0, min(hand.y2, item.y2) - max(hand.y1, item.y1))
     inter = ix * iy
@@ -521,13 +338,6 @@ def ghost_from_hand(cls: str, hand: Detection, offset: tuple[float, float],
 
 def select_target(dets: tuple[Detection, ...], target: str | None, last_box: Detection | None,
                   cfg: GuidanceConfig) -> Detection | None:
-    """Pick the target box in this frame: overlap with the tracked box first, else most confident.
-
-    dets:     all boxes in the frame.
-    target:   the class id we are looking for.
-    last_box: where the target was last frame (None if not yet seen).
-    Returns the chosen box, or None if the target is not confidently in this frame.
-    """
     # Keep only boxes of the right class with enough confidence.
     cands = [d for d in dets if d.cls == target and d.conf >= cfg.conf_find]
     if not cands:
@@ -667,17 +477,6 @@ def next_pending_index(items: tuple[ListItem, ...], start: int) -> int | None:
 
 
 def step(state: State, event: Event, now: float, cfg: GuidanceConfig) -> tuple[State, list[Effect]]:
-    """Advance the engine by one event. THE entry point; everything else is called from here.
-
-    state: the current state.
-    event: a Control, Frame or Tick.
-    now:   current time in seconds (any clock, as long as it is consistent).
-    cfg:   guidance settings.
-    Returns (new state, effects to perform).
-
-    Flow: 1) handle the event itself, 2) run the timers (time-outs that apply regardless of
-    which event arrived), 3) return the combined list of effects.
-    """
     if isinstance(event, Control):
         state, fx = _on_control(state, event, now, cfg)
     elif isinstance(event, Frame):
@@ -991,13 +790,6 @@ def _finish_identify(s: State, now: float, cfg: GuidanceConfig) -> tuple[State, 
 
 
 def _on_frame(s: State, f: Frame, now: float, cfg: GuidanceConfig) -> tuple[State, list[Effect]]:
-    """Handle the detector's output for one camera frame.
-
-    Two very different jobs depending on mode:
-    - IDENTIFYING: collect one candidate per frame; when the burst is complete, vote.
-    - SEARCHING / GUIDING / WITHIN_REACH: find the target box, update tracking, then either
-      announce "found" (first stable sighting) or give direction cues.
-    """
     if s.mode == Mode.IDENTIFYING:
         ident = s.identify
         # Ignore frames that are not part of the burst we are waiting for.
@@ -1100,15 +892,6 @@ def _on_frame(s: State, f: Frame, now: float, cfg: GuidanceConfig) -> tuple[Stat
 
 def _occlusion_track(t: Tracking, hand: Detection | None, now: float,
                      cfg: GuidanceConfig) -> Tracking:
-    """Refresh the predicted "ghost" box while the shopper's hand covers the target.
-
-    The ghost is the last real item box carried along with the hand (``hand + offset``), so
-    it follows the wearer's head / body movement. When we never recorded a clean anchor the
-    last real box is kept instead, which is fine while the camera is still.
-
-    A ghost is only kept while the hand actually overlaps it. As soon as the hand moves off
-    it, the item really is missing and the normal lost time-out applies.
-    """
     if not cfg.hand_ghost_enabled or hand is None or t.last_box is None:
         return replace(t, ghost_box=None, ghost_since=None, hand_touch_since=None)
     if t.hand_offset is not None and t.hand_ratio is not None:
@@ -1265,15 +1048,6 @@ def _update_tone(s: State, box: Detection, cfg: GuidanceConfig) -> tuple[State, 
 
 
 def _timers(s: State, now: float, cfg: GuidanceConfig) -> tuple[State, list[Effect]]:
-    """Time-based rules, checked after EVERY event (including plain Ticks).
-
-    1. Lost: while guiding, the target has not been seen for lost_timeout_s -> back to SEARCHING.
-       A hand covering the item (``ghost_box``) or a moving camera postpones this, because a
-       grab or a head turn is not a loss. Both explanations expire, so the item cannot stay
-       "hidden" forever.
-    2. Not seeing: while searching, nothing for not_found_prompt_s -> remind "I don't see X".
-    3. Identify time-out: the burst never completed -> finish with whatever votes we have.
-    """
     fx: list[Effect] = []
     if s.mode in TRACKING_MODES and s.track.last_seen_at is not None:
         hidden = now - s.track.last_seen_at

@@ -1,26 +1,3 @@
-"""Mode switch decoding: truth table, debounce, invalid state (FR-42, FR-43).
-
-What is a test file?
-    pytest runs every function whose name starts with ``test_``. Each one checks one
-    behavior and fails loudly if it is wrong.
-
-What is being tested here?
-    The camera's mode switch is a three-position lever wired to two GPIO pins, a and b.
-    Each pin reads 0 or 1, so the pair forms a two-character code ("00", "11", "01").
-    config/controls.yaml maps those codes to positions: OFF, ON and TOGGLE (a
-    spring-loaded position). ``ModeSwitchDecoder`` (in ``slr/device/controls.py``) turns
-    a stream of pin readings into events: "mode_on", "mode_off", "toggle_found" for a short
-    TOGGLE flick, and "identify" when TOGGLE is held. It must also ignore contact flicker
-    (debounce, 80 ms) and the brief "10" state seen while the lever moves between
-    positions. FR-42 and FR-43 are requirement numbers from the product spec, PRD.pdf.
-
-    No hardware: tests call ``dec.update(a, b, time)`` by hand with made-up timestamps.
-
-Words you will see:
-    truth table   The list of pin combinations and the position each one means.
-    parametrize   Runs the same test function once per listed row of inputs.
-    assert        "Check that this is true; if not, the test fails."
-"""
 
 import pytest
 

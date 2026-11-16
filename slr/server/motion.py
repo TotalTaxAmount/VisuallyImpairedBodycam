@@ -1,29 +1,3 @@
-"""Estimate global camera motion between two frames (the bodycam is worn on the chest).
-
-WHY THIS EXISTS
----------------
-The guidance engine tracks one shopping item. When the shopper turns their head or walks,
-the item leaves the picture for a moment even though it is still on the shelf. Without extra
-information the engine cannot tell that apart from "the item is gone", so it would say
-"Lost it." during a perfectly normal movement.
-
-The server already decodes every JPEG (``slr/server/main.py``), so it can measure how far the
-whole picture moved since the previous frame. That number is passed to the guidance engine
-as ``Frame.motion``; the engine then freezes the lost timer while the view is moving.
-
-HOW
----
-Downscale to a small greyscale image (cheap), then use phase correlation
-(``cv2.phaseCorrelate``) to find the translation that best aligns the two pictures. Phase
-correlation is the right tool here: it is a single FFT-based pass, it is robust to brightness
-changes, and it returns a confidence (``response``) so we can ignore frames with no texture.
-On a laptop this costs about 1-2 ms per 640x480 frame, next to 20-40 ms of inference.
-
-This measures translation, which is what a head turn / body movement mostly produces at the
-scale of one frame. Rotation is not modelled; for the "is the view moving" gate that is
-enough. When OpenCV is unavailable, or the estimate is not trustworthy, ``update`` returns
-0.0 ("no evidence of motion") so the engine falls back to its normal behaviour.
-"""
 
 from __future__ import annotations
 

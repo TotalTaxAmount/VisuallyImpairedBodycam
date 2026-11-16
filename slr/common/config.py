@@ -1,47 +1,3 @@
-"""Pydantic config models and YAML loaders (PRD rule 6: every tunable number lives in YAML).
-
-Relative paths inside the configs are resolved against the repo root, which is the parent of
-the config directory.
-
-How it fits in
---------------
-Nothing in the product is hard-coded: every port number, threshold, pin number and file path
-lives in the three text files in the ``config/`` folder:
-
-- ``server.yaml``   settings for the laptop (network, model, guidance rules, speech, paths)
-- ``device.yaml``   settings for the Raspberry Pi (camera, streaming, audio, volume dial)
-- ``controls.yaml`` which GPIO pin / keyboard key does what
-
-This file describes the *shape* of those files (which keys exist, what type each value is,
-what the default is, and which combinations are not allowed) and provides the ``load_*``
-functions that read them. Every other part of the program receives one of these config
-objects instead of opening the YAML files itself. If you add a new tunable, add it here AND in
-the matching YAML file.
-
-Words you will see
-------------------
-- YAML: a human-friendly text format for settings, using ``key: value`` lines and indentation
-  for nesting. The ``yaml`` library turns it into Python dictionaries.
-- Pydantic / BaseModel: a library that turns a class with typed fields into a validator. You
-  hand it a dictionary; it checks every value has the right type, fills in defaults, and
-  raises a clear error for anything wrong. Each ``class XConfig(_Model)`` below is one such
-  validated section of a YAML file.
-- ``extra="forbid"``: a typo in a YAML key (e.g. ``ws_prot``) is an error instead of being
-  silently ignored.
-- Literal["a", "b"]: the value must be exactly one of the listed words.
-- ``x: int = 5``: a field named x that must be a whole number and is 5 if the YAML leaves it
-  out. ``str | None`` means "text or nothing".
-- Field(6, ge=0, le=10): default 6, must be >= 0 and <= 10.
-- @model_validator(mode="after"): a check that runs after all fields are filled in, used for
-  rules that involve several fields at once (e.g. "min must be below max").
-- PrivateAttr: a field stored on the object but not part of the YAML (here: the repo root).
-- @property: a method you read like an attribute (``cfg.root`` rather than ``cfg.root()``).
-- Path: Python's object for file and folder paths; ``a / "b"`` joins path pieces.
-- deep merge: combine two nested dictionaries so that inner keys are overridden one at a time
-  rather than whole sections being replaced.
-- GPIO: the general-purpose input/output pins on the Raspberry Pi, numbered "BCM" style.
-- ADC: analog-to-digital converter (the MCP3002 chip) that reads the volume dial position.
-"""
 
 from __future__ import annotations
 
@@ -55,6 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 from slr.common.catalog import (
     Catalog,
     CatalogError,
+)
+from slr.common.catalog import (
     load_catalog as _load_catalog,
 )
 
@@ -111,13 +69,6 @@ class NetworkConfig(_Model):
 
 
 class ModelConfig(_Model):
-    """``model:`` block of server.yaml: the fast zero-shot grocery detector.
-
-    The shipped model has no trained grocery classifier. YOLO-World proposes
-    generic product boxes, CLIP checks each crop against the items on the shopping
-    list, and EgoHands supplies the shopper's hand. The engines are TensorRT files
-    built for the target GPU (see ``models/tensorrt/README.md``).
-    """
     # fast_grocery is the real detector; scripted replays a JSON file for tests/replay.
     backend: Literal["fast_grocery", "scripted"] = "fast_grocery"
     # The item catalog: ids, spoken names and CLIP prompts (see slr/common/catalog.py).
@@ -128,12 +79,23 @@ class ModelConfig(_Model):
     # YOLO-World product detector (TensorRT engine or a YOLO-World .pt).
     fast_detector_engine: str = "models/tensorrt/shelf_world_s.engine"
     fast_detector_imgsz: int = 640
-    fast_detector_conf: float = 0.01
+    # Box confidence floor. 0.01 was for maximum recall and produces many low-quality boxes;
+    # a dense shelf can then cost 100+ CLIP crops. 0.10 is the measured compromise.
+    fast_detector_conf: float = 0.10
     fast_detector_iou: float = 0.5
     fast_max_det: int = 100
+    # Never run CLIP on more than this many boxes per frame; keep the highest-scoring ones.
+    # CLIP is the dominant cost (~2 ms per crop), so this is the main latency guard.
+    fast_clip_max_crops: int = 24
 
     # CLIP verification of each crop against the current shopping list.
     fast_clip_model: str = "openai/clip-vit-base-patch16"
+    # Local copy of the CLIP model and processor for offline runs. Create it once with
+    # `python models/download_clip.py`; the server then passes local_files_only to transformers.
+    fast_clip_dir: str | None = "models/clip-vit-base-patch16"
+    # Optional TensorRT FP16 engine for the CLIP image encoder. Build it with
+    # models/export_clip_tensorrt.py. If missing, the server uses PyTorch (slower).
+    fast_clip_engine: str | None = "models/tensorrt/clip_vit_b16_fp16.engine"
     # Absolute cosine similarity that counts as a match. Calibrated on GrocerEye val; see
     # reports/clip_item_calibration.md. A single global value is a compromise: one-item
     # lists are the weak case, so a catalog entry may override it with its own `min_score`.
@@ -154,7 +116,7 @@ class ModelConfig(_Model):
     fast_max_hands: int = 2
 
     # Boxes smaller than this many pixels are skipped; class-aware NMS removes duplicates.
-    fast_min_box: int = 24
+    fast_min_box: int = 40
     fast_nms_iou: float = 0.30
 
     # Only used by the scripted backend: a JSON file of pre-recorded detections.
@@ -171,6 +133,10 @@ class ModelConfig(_Model):
             raise ValueError("fast_clip_model cannot be empty")
         if self.fast_hand_engine is not None and not self.fast_hand_engine:
             raise ValueError("fast_hand_engine must be a path or null")
+        if self.fast_clip_engine is not None and not self.fast_clip_engine:
+            raise ValueError("fast_clip_engine must be a path or null")
+        if self.fast_clip_dir is not None and not self.fast_clip_dir:
+            raise ValueError("fast_clip_dir must be a path or null")
         if not 0 <= self.fast_detector_conf <= 1:
             raise ValueError("fast_detector_conf must be in [0, 1]")
         for name in ("fast_item_min_score", "fast_hand_conf", "fast_detector_iou", "fast_nms_iou"):
@@ -179,7 +145,8 @@ class ModelConfig(_Model):
         if not 0 <= self.fast_item_margin <= 1:
             raise ValueError("fast_item_margin must be in [0, 1]")
         for name in ("fast_detector_imgsz", "fast_hand_imgsz", "fast_max_det",
-                     "fast_max_hands", "fast_clip_batch", "fast_min_box"):
+                     "fast_max_hands", "fast_clip_batch", "fast_min_box",
+                     "fast_clip_max_crops"):
             if getattr(self, name) < 1:
                 raise ValueError(f"{name} must be at least 1")
         return self
@@ -782,16 +749,4 @@ def load_catalog(path: Path, user_path: Path | None = None) -> Catalog:
 
 
 def load_classes(path: Path) -> dict[str, str]:
-    """class_id -> spoken name (FR-62).
-
-    Reads an item catalog such as config/catalog.yaml, or a legacy classes file such as
-    config/classes_coco.yaml, which looks like::
-
-        classes:
-          pasta: pasta
-          tomato_sauce: tomato sauce
-
-    The keys are the ids the model outputs; the values are what the voice says. FR-62 is the
-    requirement number in PRD.pdf.
-    """
     return load_catalog(path).spoken_map()

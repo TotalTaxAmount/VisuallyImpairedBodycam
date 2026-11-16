@@ -1,32 +1,3 @@
-"""Small value types shared by the server, the guidance engine and the tests.
-
-A "value type" is a tiny container for a few related numbers or words, like a labelled box.
-Two live here:
-
-- ``Detection``: one object the camera model spotted in a frame (what it is, how sure the model
-  is, and where the box around it sits in the picture).
-- ``ListItem``: one line of the shopping list (the item name and whether it was found yet).
-
-Both halves of the product (laptop server and Pi device) and the unit tests import these, so
-they live in the shared ``slr/common`` package.
-
-Words you will see
-------------------
-- dataclass: a Python shortcut that turns a plain list of fields into a class with a ready-made
-  constructor, printing and equality. ``frozen=True`` means the object cannot be changed after
-  it is created, which keeps the guidance logic predictable.
-- property: a method that you read like a plain attribute, e.g. ``det.cx`` instead of
-  ``det.cx()``. Used here for values that are computed from the stored fields.
-- normalized coordinates: positions written as a fraction of the picture size (0.0 = left/top
-  edge, 1.0 = right/bottom edge) instead of pixels, so the same numbers work for any camera
-  resolution.
-- IoU (Intersection over Union): a standard 0..1 score for how much two boxes overlap.
-  1.0 = identical boxes, 0.0 = no overlap at all.
-- type hints (``-> float``, ``cls: str``): notes about what kind of value a function takes or
-  returns. Python does not enforce them; they are documentation for people and tools.
-- ``from __future__ import annotations``: lets a class mention its own name in type hints
-  (e.g. ``other: Detection`` inside ``Detection``) before the class is fully defined.
-"""
 
 from __future__ import annotations
 
@@ -35,19 +6,6 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Detection:
-    """One detected box. Coordinates are normalized to 0..1 of the frame.
-
-    Fields:
-    - ``cls``: the class id the model assigned, e.g. ``"pasta"`` (a key in config/catalog.yaml).
-    - ``conf``: the model's confidence, 0.0 (no idea) to 1.0 (certain). The scale depends on
-      the source: CLIP product matches report a cosine similarity (roughly 0.20-0.40), while
-      EgoHands hand boxes report a probability. Guidance thresholds are set per source.
-    - ``x1, y1``: top-left corner of the box as a fraction of frame width / height.
-    - ``x2, y2``: bottom-right corner, same units.
-
-    The server's detector creates these from the model output, and the guidance engine reads
-    them to decide what to say ("slightly left", "eye level", ...).
-    """
 
     cls: str
     conf: float
@@ -127,13 +85,6 @@ FOUND = "found"
 
 @dataclass(frozen=True)
 class ListItem:
-    """One shopping list entry (FR-5).
-
-    FR-5 is a requirement number from the product spec, PRD.pdf.
-
-    - ``name``: the class id of the item, e.g. ``"pasta"``.
-    - ``status``: ``PENDING`` (still to find) or ``FOUND`` (checked off). New items start pending.
-    """
 
     name: str
     status: str = PENDING

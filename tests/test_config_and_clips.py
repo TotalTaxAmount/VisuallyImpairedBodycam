@@ -1,39 +1,19 @@
-"""Config validation and the phrase catalog / clip store.
-
-What is a test file?
-    pytest runs every function whose name starts with ``test_``. Each one checks one
-    behavior and fails loudly if it is wrong.
-
-What is being tested here?
-    Two things that live on the laptop side:
-      1. Config loading (``slr/common/config.py``): the YAML files in config/ are read
-         into checked Python objects. A typo in a key, or a value that makes no sense,
-         must be an error at startup rather than a silent surprise later.
-      2. Speech (``slr/server/clips.py``): ``PhraseCatalog`` holds the sentence
-         templates from config/phrases.yaml ("{item} found.") and fills in the spoken
-         item names. ``ClipStore`` turns each finished sentence into a WAV audio file
-         ("clip") once, and remembers it so it is not rendered again.
-
-Words you will see:
-    fixture       A helper pytest builds before a test; ``catalog`` below loads the real
-                  phrases file with a two-item pretend class list.
-    tmp_path      A temporary folder from pytest, deleted after the test.
-    pytest.raises A block that PASSES only if the code inside raises the named error.
-    BeepTTS       A fake text-to-speech engine that produces a beep instead of a voice,
-                  so tests do not need the Piper voice model downloaded.
-    ROOT          The project folder (defined in tests/conftest.py).
-"""
 
 import pytest
+from conftest import ROOT
 
-from slr.common.config import (ConfigError, GuidanceConfig, load_classes, load_controls_config,
-                               load_device_config, load_server_config)
+from slr.common.config import (
+    ConfigError,
+    GuidanceConfig,
+    load_classes,
+    load_controls_config,
+    load_device_config,
+    load_server_config,
+)
 from slr.common.protocol import PRIORITIES
 from slr.common.types import ListItem
 from slr.server.clips import BeepTTS, ClipStore, PhraseCatalog
 from slr.server.guidance import Say
-
-from conftest import ROOT
 
 
 def test_shipped_configs_load():
@@ -162,8 +142,9 @@ def test_clip_store_renders_once_and_manifest(tmp_path, catalog):
 
 def test_catalog_item_map_drops_the_hand():
     """The hand is a detector class, never something the shopper can add."""
-    from slr.common.catalog import load_catalog
     from conftest import ROOT
+
+    from slr.common.catalog import load_catalog
 
     catalog = load_catalog(ROOT / "config" / "catalog.yaml")
     assert "hand" not in catalog.item_map()

@@ -1,35 +1,3 @@
-"""Live debug window on the laptop (FR-71): frame, every box with class + confidence, the target
-highlighted, state, last cue, latency and UDP loss. Press f to save the frame for training (FR-74).
-
-The window runs in its own thread (OpenCV GUI calls must stay on one thread). Other keys are
-forwarded to ``on_key`` so in sim mode the window can also drive the simulated device.
-
-WHAT THIS FILE DOES
--------------------
-A window on the laptop screen that shows what the system "sees" and "thinks": the latest camera
-picture with rectangles drawn around detected items (green and thick = the item we are looking
-for, orange and thin = anything else), faint grey guide lines marking the "straight ahead" band
-and the shelf zones, and a black status bar underneath with the current mode, timings, and the
-last sentence spoken. It is purely for developers; the shopper never sees it.
-
-HOW IT FITS IN
---------------
-``main.py`` calls ``DebugView.update(...)`` whenever it has a new frame, detections or state.
-The window's own thread redraws about 30 times a second. Key presses in the window go back to
-``main.py`` via the ``on_key`` callback (used by ``slr sim`` to simulate device buttons).
-
-WORDS YOU WILL SEE
-------------------
-- FR-71 / FR-74: requirement numbers in the product spec, ``PRD.pdf``.
-- OpenCV (``cv2``): the image library we use to draw and to show the window.
-- thread: a separate line of execution running at the same time as the rest of the server.
-  OpenCV windows must be created and drawn from one single thread, hence ``_run``.
-- lock: guards ``self.info`` so the server thread and the window thread never read/write it
-  at the same moment.
-- callback: a function handed to someone else so they can call it later (``on_key``).
-- numpy array: an image is a grid of pixels stored as a numpy array (height x width x 3 colors).
-- latency / e2e: end-to-end time from camera capture to the device starting to speak.
-"""
 
 from __future__ import annotations
 

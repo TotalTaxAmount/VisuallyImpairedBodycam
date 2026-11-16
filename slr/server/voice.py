@@ -1,40 +1,3 @@
-"""Voice commands for the shopping list page: "add chips", "remove milk", "what's on my list".
-
-The shopper presses one large button on the list page and talks. The browser streams the
-microphone to the laptop in quarter-second pieces; this module turns it into text with Vosk
-(offline speech recognition), works out what the command means, and applies it to the list
-through the same ``list_op`` the page buttons use. Items are added while the shopper is still
-talking ("add chips and milk": chips goes on the list as soon as "and" is heard); when
-listening stops, one sentence sums up the changes ("Added chips and milk. 3 items on your
-list.").
-
-WHAT THIS FILE DOES
--------------------
-1. ``parse(text, phrases)``: text -> ``Command`` (an action and the items it names). Pure
-   Python with no speech code, so it is easy to test with typed sentences.
-2. ``VoiceAssistant``: carries out commands. It remembers recent changes for "undo" and asks
-   "are you sure?" before clearing the whole list. ``VoiceSession`` is one press of the talk
-   button: it is fed audio piece by piece and applies items as soon as they are certain.
-3. ``SpeechRecognizer``: wraps a Vosk model that only listens for the words this module knows
-   (command words plus every item name). That is fast and very accurate for known items, and
-   it streams, so items are added while the shopper is still talking.
-4. ``SentenceChecker``: Whisper, a stronger offline model, re-reads each finished sentence
-   that adds or removes something or has a word Vosk did not know. Vosk cannot hear a word
-   outside its list, and its free dictation turns product names into nonsense ("add
-   kombucha" -> "outcome butcher"); Whisper gets them right. When Whisper hears a name that
-   is not an item yet, the shopper is asked "Add it as a new item?" and a yes creates it,
-   just like typing it on the page.
-5. ``build_voice`` and ``download_model``: setup used by main.py, ``slr list web`` and
-   ``slr voice download-model``.
-
-WORDS YOU WILL SEE
-------------------
-- class id: the internal item name, e.g. ``tomato_sauce`` (see config/classes.yaml).
-- alias: another way to say an item, e.g. "coke" for Coca-Cola (config/voice_aliases.yaml).
-- phrase: an alias split into words, e.g. ("coca", "cola"). Matching works on words.
-- grammar: the list of words Vosk is allowed to hear. Anything else comes out as "[unk]".
-- PCM: raw audio samples. The page sends 16-bit mono samples, 16000 per second.
-"""
 
 from __future__ import annotations
 
@@ -153,19 +116,6 @@ def load_aliases(path: Path, known: dict[str, str]) -> dict[str, list[str]]:
 
 @dataclass
 class Command:
-    """What one spoken sentence asks for.
-
-    action:   add, remove, read, catalog, undo, clear, yes, no, help or unknown.
-    items:    class ids named in the sentence, in order.
-    counts:   how many of each item ("add 3 water" -> items ["water"], counts [3]).
-    leftover: words that were neither command words nor item names (maybe a misheard item).
-    unheard:  True if the recognizer heard a word outside its vocabulary ("[unk]").
-    settled:  how many of ``items`` are followed by another word. While the shopper is still
-              talking, only those are certain: "add milk" may yet become "add milk chocolate".
-    new_names: names that are not items yet, with their counts: "add two kombucha" ->
-              [("kombucha", 2)]. An unknown word right before an item joins it, so
-              "almond milk" is one new name, not "almond" plus milk.
-    """
     action: str
     items: list[str] = field(default_factory=list)
     counts: list[int] = field(default_factory=list)
@@ -297,16 +247,6 @@ class VoiceUnavailable(RuntimeError):
 
 
 class VoiceAssistant:
-    """Carries out spoken commands on the shopping list and phrases the spoken replies.
-
-    items:     the item ``Catalog`` (slr/common/catalog.py), or a plain dict of id -> spoken
-               name (tests). With a catalog the names are re-read before each command, so an
-               item typed in on the web page can be said out loud right after.
-    aliases:   item id -> extra spoken names (config/voice_aliases.yaml). A catalog item's own
-               ``aliases`` count too.
-    list_op:   the page's edit callback: list_op("add", "chips") -> message; raises on error.
-    page_data: returns (items, current index, known[, uncurated]), like the page uses.
-    """
 
     def __init__(self, items, aliases: dict[str, list[str]],
                  list_op: Callable[[str, str], str], page_data: Callable[[], tuple]):
@@ -680,28 +620,6 @@ class VoiceAssistant:
 
 
 class VoiceSession:
-    """One press of the talk button: audio arrives in small pieces while the shopper talks.
-
-    Vosk gives a running guess of the current sentence (a "partial" result) after every
-    piece, and a final result when the shopper pauses. Items are applied as soon as they are
-    certain, so "add chips and milk and coke" puts chips on the list when "and" is heard,
-    without waiting for the end. At each pause the page speaks what that sentence did
-    ("Added 3 water and chips."); it cannot speak earlier, because the microphone is muted
-    while it talks and the shopper's next words would be lost. Everything else ("what's on
-    my list", "undo", "yes") is also answered at the pause. When listening stops, the whole
-    list is read back.
-
-    New items: the audio of each sentence is kept until the pause. If the sentence adds or
-    removes something, or Vosk heard a word it does not know, Whisper re-reads it. When
-    Whisper hears a name that is not an item, its reading wins: anything Vosk added for that
-    sentence that Whisper did not hear is taken back ("almond milk" is not almonds plus
-    milk), and the shopper is asked whether to create the new item.
-
-    ``feed`` and ``finish`` return events for the page:
-      {"kind": "item", "action": "add" | "remove", "item": id, "count": n, "ok": bool,
-       "message": str}                       an item changed (shown on screen, not spoken)
-      {"kind": "say", "message": str}        speak this now: the shopper has just paused
-    """
 
     MAX_SENTENCE_BYTES = 16000 * 2 * 30   # keep at most 30 s of one sentence's audio
 
@@ -869,7 +787,7 @@ class SpeechRecognizer:
     """
 
     def __init__(self, model_dir: Path, vocabulary: Iterable[str]):
-        import vosk   # imported here so the rest of the server works without it
+        import vosk  # imported here so the rest of the server works without it
 
         vosk.SetLogLevel(-1)   # Vosk is very chatty on stderr
         self._vosk = vosk

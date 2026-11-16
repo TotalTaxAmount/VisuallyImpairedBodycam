@@ -1,43 +1,3 @@
-"""Physical controls -> abstract events (PRD 6.4, FR-40..43).
-
-WHAT THIS FILE DOES
--------------------
-The camera body has three buttons (shutter release, film advance lever, rewind knob) and a
-three-position mode switch. This file turns their raw electrical readings into named EVENTS
-such as "enter", "next_item", "identify", "toggle_found", "help", "mode_on" or "shutdown".
-The rest of the
-device never sees pins or voltages, only event names. (FR-40..43 are requirement numbers from
-the product spec, PRD.pdf.)
-
-``ButtonPanel`` and ``ModeSwitchDecoder`` are pure: feed them raw readings with timestamps and
-they return event names. "Pure" means no hardware, no clock, no side effects, which makes them
-easy to unit test. The GPIO backend polls the pins and feeds them; the keyboard backend
-(sim mode) maps keys straight to events.
-
-HOW IT FITS IN
---------------
-``slr/device/main.py`` calls ``make_controls`` with an ``emit`` function. Every time a control
-produces an event, ``emit(event_name)`` is called, and main.py forwards the event to the laptop
-server (which decides what it means in the current mode).
-
-WORDS YOU WILL SEE
-------------------
-- GPIO: "general purpose input/output", the numbered pins on the Raspberry Pi that can read a
-  button or drive an LED. Pin numbers come from config/controls.yaml.
-- pull-up resistor: a button wired between a pin and ground reads 1 when released (the pin is
-  "pulled up" to 3.3 V internally) and 0 when pressed. gpiozero hides that: ``value`` is True
-  when pressed.
-- debounce: a mechanical contact "bounces" (flickers on/off for a few milliseconds) when pressed.
-  Debouncing means ignoring a change until it has stayed steady for a short time.
-- poll / polling: checking the pins over and over at a fixed rate (100 times a second here).
-- short / long / hold press: released quickly, released after 0.8 s, or held for 2 s.
-- combo: holding two particular buttons together for 5 s shuts the device down safely.
-- dataclass: a Python shortcut for a class that is mostly a bundle of named fields.
-- thread: a second line of execution running alongside the main program.
-- Callable: a type hint meaning "a function". ``Emit = Callable[[str], None]`` reads "a function
-  that takes one string and returns nothing".
-- sim mode: running on a laptop with the keyboard standing in for the buttons.
-"""
 
 # Allows modern type hints like ``str | None`` on older Python versions.
 from __future__ import annotations
@@ -64,13 +24,6 @@ Emit = Callable[[str], None]
 # name is a Python convention for "internal to this file".
 @dataclass
 class _Button:
-    """Bookkeeping for one physical button.
-
-    - raw / raw_since: the latest electrical reading and when it last changed (for debouncing).
-    - pressed / pressed_at: the debounced state and when the press began.
-    - fired: True once a hold action has already been emitted for this press.
-    - suppressed: True when this press is part of the shutdown combo (its own action is dropped).
-    """
 
     raw: bool = False
     raw_since: float = 0.0
@@ -81,18 +34,6 @@ class _Button:
 
 
 class ButtonPanel:
-    """Debounce + short / long / hold classification + the shutdown combo (FR-40).
-
-    - A raw change must stay put for button_debounce_ms before it counts.
-    - Released before long_press_s -> short action; released later -> long action.
-    - Held for hold_s -> hold action fires while still held (so the user knows to let go).
-      If a button's long and hold actions are the same, it fires at long_press_s instead.
-    - All shutdown_combo buttons held for shutdown_hold_s -> "shutdown"; their own actions are
-      suppressed as soon as the combo starts.
-
-    Which event each button produces for short / long / hold comes from the ``actions`` table in
-    config/controls.yaml.
-    """
 
     def __init__(self, cfg: ControlsConfig):
         """``cfg`` is the parsed config/controls.yaml."""
@@ -200,14 +141,6 @@ class ButtonPanel:
 
 
 class ModeSwitchDecoder:
-    """3-position switch on wires a and b (FR-42, FR-43).
-
-    The switch has two contact wires. Reading both gives a two-digit code ("00", "11", "01")
-    which config/controls.yaml maps to a position name: "off", "on" or "toggle".
-
-    A position must be stable for debounce_ms. The invalid state (a=1, b=0 by default) is
-    ignored and logged. The first stable position after boot produces the boot event.
-    """
 
     def __init__(self, cfg: ModeSwitchConfig, triggers: IdentifyTriggers):
         """``cfg`` is the mode_switch section, ``triggers`` the identify_triggers section."""

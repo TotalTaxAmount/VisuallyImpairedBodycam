@@ -1,41 +1,3 @@
-"""The item catalog: preset items and their CLIP prompts, plus items the user adds.
-
-WHAT THIS FILE DOES
--------------------
-The shopping list stores *ids* such as ``pasta`` or ``coke``. This file turns an id into the
-two things the rest of the program needs:
-
-- ``spoken``: the words the voice says, e.g. "tomato sauce".
-- ``prompts``: the sentences CLIP compares a camera crop against, e.g.
-  "a can of Coca-Cola". Good prompts are the difference between "not sure" and a correct
-  label, so each preset ships several and they are averaged.
-
-It also owns the *only* place new item names are created. You can type an item the presets
-do not know ("blue Gatorade"); it gets an id, a spoken name and a generated prompt, and is
-saved to ``data/catalog_user.yaml`` so it is still there next time.
-
-WHAT IS A PRESET AND WHAT IS NOT
---------------------------------
-``config/catalog.yaml`` is the shipped menu: a curated set of common groceries with good
-prompts. It is read-only. ``data/catalog_user.yaml`` is written by the program and survives
-updates. A user entry with the same id overrides the preset (that is how you fix a bad
-prompt without editing the shipped file).
-
-This module is deliberately free of model code: it only handles text and YAML, so the CLI,
-the web page, the server and the training scripts can all use it without importing torch.
-
-WORDS YOU WILL SEE
-------------------
-- id: the internal name used everywhere, e.g. ``tomato_sauce`` (no spaces).
-- spoken name: what the voice says, e.g. "tomato sauce" (spaces allowed).
-- alias: another way to type an item, e.g. "coca cola" for ``coke``.
-- prompt: the sentence CLIP is given, e.g. ``a photo of a pasta package``.
-- non-item class: a detector class that is not a grocery item (``hand``). It is kept in the
-  catalog so names can be looked up, but it can never be added to the shopping list.
-- slug: the id made from a name: lower case, spaces become underscores.
-- atomic write: write a temp file, then rename it over the real one, so a crash cannot leave
-  a half-written file.
-"""
 
 from __future__ import annotations
 
@@ -69,16 +31,6 @@ class CatalogError(ValueError):
 
 @dataclass(frozen=True)
 class CatalogItem:
-    """One addable item.
-
-    id:       internal name, e.g. ``tomato_sauce``.
-    spoken:   what the voice says, e.g. "tomato sauce".
-    prompts:  curated CLIP prompts. Empty means "generate one from the spoken name".
-    aliases:  extra spellings accepted for this item.
-    non_item: True for detector classes that are not groceries (``hand``).
-    preset:   True when it came from ``config/catalog.yaml``.
-    min_score: optional per-item acceptance threshold; None uses the global setting.
-    """
 
     id: str
     spoken: str
@@ -136,13 +88,6 @@ def as_photo_prompt(prompt: str) -> str:
 
 
 def item_prompts(item: CatalogItem) -> tuple[str, ...]:
-    """The prompts CLIP actually uses for an item.
-
-    Presets (``config/catalog.yaml``) are used exactly as written: their thresholds were
-    calibrated on that wording. Custom items (typed by a user, or a preset whose prompts a user
-    edited) always read as photos: every prompt starts with "a photo of", and "a photo of
-    <name>" is always included.
-    """
     if item.preset:
         return item.prompts or default_prompts(item.spoken)
     out: list[str] = [GENERIC_PROMPT.format(spoken=item.spoken)]

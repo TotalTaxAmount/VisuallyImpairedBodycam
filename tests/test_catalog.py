@@ -1,16 +1,3 @@
-"""Tests for the item catalog (``slr/common/catalog.py``).
-
-What is being tested?
-    The catalog is the join between a shopping-list id ("tomato_sauce") and the two things
-    the rest of the program needs: the words to speak ("tomato sauce") and the CLIP prompts
-    that find it ("a can of tomato sauce"). It also owns free-text items: typing a name the
-    presets do not know must produce a usable id and survive a restart.
-
-Words you will see
-    preset   an item from config/catalog.yaml (shipped, read-only).
-    user     an item from data/catalog_user.yaml (written by the program).
-    slug     the id made from a name: lower case, spaces become underscores.
-"""
 
 from __future__ import annotations
 

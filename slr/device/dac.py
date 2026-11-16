@@ -1,10 +1,3 @@
-"""TLV320DAC3100 setup for the Pi's I2S headphone output.
-
-The Adafruit TLV320DAC3100 breakout needs I2C configuration before it will
-produce sound.  It is wired to the Pi's I2S pins (BCK/WSEL/DIN) plus I2C
-(SDA/SCL) and a reset pin.  No MCLK connection is needed: the codec derives its
-PLL clock from BCLK.
-"""
 
 from __future__ import annotations
 
@@ -21,10 +14,10 @@ class Tlv320Dac:
     def __init__(self, sample_rate: int, reset_pin: int = DEFAULT_RESET_PIN,
                  address: int = DEFAULT_ADDRESS):
         # Imported here so laptops without GPIO/I2C support can still import this module.
-        from gpiozero import DigitalOutputDevice
         import adafruit_tlv320
         import board
         import busio
+        from gpiozero import DigitalOutputDevice
 
         self._dac: Any = None
         self._i2c: Any = None

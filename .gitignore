@@ -29,6 +29,7 @@ models/**/*.json
 !models/**/eval_report*.md
 models/voices/
 models/vosk/
+models/clip-vit-base-patch16/
 runs/
 *.pt
 yolo*.pt

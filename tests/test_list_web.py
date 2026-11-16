@@ -10,7 +10,13 @@ import pytest
 
 from slr.common.catalog import load_catalog
 from slr.common.types import FOUND, PENDING
-from slr.server.list_web import STATIC, HttpServer, make_handler, render_page, state_payload
+from slr.server.list_web import (
+    STATIC,
+    HttpServer,
+    make_handler,
+    render_page,
+    state_payload,
+)
 from slr.server.session import ListError, ListItem
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -119,8 +125,13 @@ def test_post_answers_json_for_the_script_and_redirects_otherwise(server):
 from urllib.parse import urlencode  # noqa: E402
 
 from slr.server.list_web import (  # noqa: E402
-    edit_prompts, list_version, prompt_entries, render_items, render_prompt_edit,
-    render_prompts_page, static_url,
+    edit_prompts,
+    list_version,
+    prompt_entries,
+    render_items,
+    render_prompt_edit,
+    render_prompts_page,
+    static_url,
 )
 
 SMALL = {"cheerios": "Cheerios", "milk": "Milk"}

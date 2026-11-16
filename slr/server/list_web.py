@@ -1,54 +1,3 @@
-"""Small HTTP server on the laptop: clip downloads for the device (FR-53) and an accessible
-shopping list editor for the helper (FR-4).
-
-The editor is the live list plus voice commands and a free-text add box. Every
-control is an ordinary HTML form with a real button and a real label, so the page works with a
-keyboard, any screen reader and even without JavaScript. When scripts run, ``web/editor.js``
-submits the same forms in the background, keeps focus where it was, and polls the list so
-changes made on the bodycam appear within a second.
-
-WHAT THIS FILE DOES
--------------------
-A tiny web server built from Python's standard library. It answers these requests:
-
-1. From the Raspberry Pi: "give me the clip manifest" and "give me clip X.wav". This is how
-   the device downloads the speech clips the laptop rendered (see ``clips.py``).
-2. From a person's browser (a helper, family member or the shopper with a screen reader):
-   the shopping list page at ``http://<laptop>:8767/``, its stylesheet and script under
-   ``/static/``, and ``/list/state.json`` for live updates.
-3. Form posts to ``/list/<op>`` (add, remove, current, reset, clear). A normal browser post is
-   answered with a redirect back to the page; the script asks for JSON instead.
-4. The item prompt editor at ``/prompts``: the CLIP sentences for each item, which is how a
-   helper makes an unfamiliar product detectable. Any product name can be typed into the add
-   box, not only the presets; a new name becomes a catalog item with generated prompts.
-5. Voice commands: ``/list/voice/start``, ``/chunk`` and ``/end`` stream the microphone while
-   the shopper talks, and ``/list/say`` takes a typed sentence; both go to the
-   ``VoiceAssistant`` in ``voice.py`` ("add chips" -> list edit).
-
-HOW IT FITS IN
---------------
-``main.py`` creates the handler with ``make_handler(...)``, giving it callbacks to fetch the
-current list and to apply edits (``_list_op_threadsafe``), then starts an ``HttpServer``.
-The server runs in its own thread so it never blocks the asyncio event loop.
-
-WORDS YOU WILL SEE
-------------------
-- HTTP: the protocol browsers use. A GET request asks for a page or file; a POST request
-  submits a form. The server replies with a status code (200 OK, 404 not found, 303 "now go
-  to this other address") plus headers and a body.
-- handler: the class that receives one request and writes one response. ``do_GET`` and
-  ``do_POST`` are the method names Python's ``BaseHTTPRequestHandler`` looks for.
-- URL path / query: in ``/list?msg=Added`` the path is ``/list`` and the query is ``msg=Added``.
-- HTML escaping (``html.escape``): turning characters like ``<`` into ``&lt;`` so user text can
-  never be mistaken for HTML tags.
-- live region (``role="status"``): a part of the page that screen readers announce
-  automatically when its text changes.
-- regular expression (regex): a pattern for matching text. ``CLIP_NAME`` allows only letters,
-  digits, underscore and dash, which blocks tricks like ``../../secret``.
-- progressive enhancement: the page works as plain HTML first; the script only makes it
-  smoother.
-- FR-xx: requirement numbers in the product spec, ``PRD.pdf``.
-"""
 
 from __future__ import annotations
 
@@ -133,15 +82,6 @@ def item_counts(items) -> dict[str, int]:
 # --------------------------------------------------------------------------- page pieces
 
 def render_items(items, current: int, known: dict[str, str], uncurated=()) -> str:
-    """The list part of the page: how many are found, then a table with one row per item.
-
-    Columns: number, item, status, and the row's buttons. The current item's row is marked.
-    The browser script swaps this whole fragment when the list changes. Buttons carry a
-    ``data-focus`` key so the script can put keyboard focus back on the same control, and an
-    ``aria-label`` with the item's name ("Remove Oreos") so a screen reader says which row a
-    button belongs to while the visible text stays short.
-    uncurated: accepted for older callers; the list no longer marks generated prompts.
-    """
     esc = html.escape
     if not items:
         return "<p>The list is empty.</p>"
@@ -195,14 +135,6 @@ def state_payload(items, current: int, known: dict[str, str], uncurated=()) -> d
 
 def render_page(items, current: int, known: dict[str, str], message: str = "",
                 uncurated=()) -> str:
-    """Build the HTML for the shopping list page.
-
-    items:   the list entries (name + status).
-    current: index of the current item.
-    known:   class id -> spoken name: the catalog and the names shown on the page.
-    message: optional confirmation text shown in the status live region.
-    uncurated: item ids whose prompts are generated (marked in the list).
-    """
     esc = html.escape
     version = list_version(items, current)
     disabled = " disabled" if not items else ""
@@ -436,19 +368,6 @@ def make_handler(get_page_data: Callable[[], tuple], list_op: ListOp,
                  prompts_data: Callable[[], list[dict]] | None = None,
                  prompt_op: Callable[[str, str, str], str] | None = None,
                  voice=None):
-    """Build the request handler class, closing over the callbacks supplied by main.py.
-
-    get_page_data: returns (items, current, known) or the same plus a set of uncurated ids.
-    list_op:       applies a list edit: list_op("add", "pasta") -> confirmation message.
-    manifest:      returns the clip manifest dict (name -> sha256).
-    clip_path:     returns the Path of a clip by name.
-    prompts_data:  returns the prompt-editor entries (optional; enables /prompts).
-    prompt_op:     saves or restores prompts (optional; enables POST /prompts).
-    voice:         a ``VoiceAssistant`` for spoken commands (voice.py), or None for none.
-
-    Python's HTTP server wants a CLASS, not an object, so we define the class inside this
-    function; the inner class can see the callbacks above.
-    """
     class Handler(BaseHTTPRequestHandler):
         """Handles one HTTP request. Python creates a new instance per request."""
 
@@ -654,16 +573,6 @@ class HttpServer:
 
 
 def serve_list_only(shopping, catalog, host: str, port: int, cfg=None) -> None:
-    """Run just the list editor, without the camera, detector or speech (``slr list web``).
-
-    Handy for working on the page. It edits the same ``data/shopping_list.yaml`` and
-    ``data/catalog_user.yaml`` as the full server, and re-reads them when someone else (the
-    CLI) changes them. Blocks until Ctrl+C.
-
-    shopping: a ``ShoppingList`` built on ``catalog``.
-    catalog:  the item ``Catalog`` (presets plus the user's items).
-    cfg:      the ServerConfig; when given, voice commands are turned on as in the full server.
-    """
     lock = threading.Lock()  # each request runs on its own thread
 
     def refresh() -> None:

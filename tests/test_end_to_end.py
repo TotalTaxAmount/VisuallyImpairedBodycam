@@ -1,39 +1,13 @@
-"""Full loopback: real ServerApp + DeviceApp over UDP and WebSocket on localhost (FR-70 code paths).
-
-Uses a scripted detector, beep TTS, a folder camera and the null audio backend, so it runs
-anywhere without a webcam, GPU or speakers.
-
-What is a test file?
-    pytest runs every function whose name starts with ``test_``. Each one checks one
-    behavior and fails loudly if it is wrong.
-
-What is being tested here?
-    This is the "whole product" test. It starts the real laptop server and the real
-    device program in the same process, lets them talk over real network sockets on
-    this computer (127.0.0.1), presses the buttons, and checks that the right sentences
-    would have been spoken and that the shopping list was updated. Only the parts that
-    need hardware are swapped for stand-ins:
-      * detector  -> ScriptedDetector (pre-written detections, see tests/conftest.py)
-      * camera    -> FileCamera reading the tiny frames from the frames_dir fixture
-      * speech    -> "beep" text-to-speech (no voice model needed)
-      * speakers  -> the "null" audio backend (records what it would have played)
-    FR-70 is a requirement number from the product spec, PRD.pdf.
-
-Words you will see:
-    async test    A test written with ``async def``; pytest-asyncio runs it in an event
-                  loop so the server and device can run at the same time.
-    fixture       A helper pytest builds before a test (``configs``, ``frames_dir``,
-                  ``scripted_detector``).
-    lambda        A tiny one-line function, used here to describe a condition to wait for.
-    spy           A wrapper around a real function that records what passes through it.
-    assert        "Check that this is true; if not, the test fails."
-"""
 
 import asyncio
 
 import pytest
 
-from slr.common.config import load_controls_config, load_device_config, load_server_config
+from slr.common.config import (
+    load_controls_config,
+    load_device_config,
+    load_server_config,
+)
 from slr.common.types import Detection
 from slr.device.camera import FileCamera
 from slr.device.main import DeviceApp

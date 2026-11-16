@@ -1,11 +1,12 @@
 # Fast grocery TensorRT engines
 
-`config/server.yaml` expects two TensorRT engines in this folder:
+`config/server.yaml` expects three TensorRT engines in this folder:
 
 | Engine | Built from | Purpose | Export size |
 |---|---|---|---|
 | `shelf_world_s.engine` | `models/yolov8s-worldv2.pt` | YOLO-World S product detector, FP16, 640 px | ~102 MB |
 | `hand_egohands_960.engine` | `models/hand_best.pt` | Hand detector, FP16, 960 px | ~125 MB |
+| `clip_vit_b16_fp16.engine` | `openai/clip-vit-base-patch16` (vision tower) | CLIP image embeddings, FP16, 224 px | ~174 MB |
 
 They are **not committed** because TensorRT engines are specific to the GPU, TensorRT
 version, driver and export flags that built them. A fresh clone must build or copy them.
@@ -39,11 +40,12 @@ If you use the repo virtual environment directly, replace `python` below with
 Install the export-only dependencies if they are missing:
 
 ```bash
-pip install onnx onnxslim 'nvidia-modelopt[onnx]>=0.44'
+pip install onnx onnxconverter-common onnxslim 'nvidia-modelopt[onnx]>=0.44'
 ```
 
 `tensorrt-cu13` is already part of the server extra (`pip install -e ".[server]"`). The
-ModelOpt package is only needed for FP16 export with TensorRT 11.
+ModelOpt package is only needed for FP16 export with TensorRT 11; `onnxconverter-common` is
+used by the CLIP engine script.
 
 ### 2. Build the product detector
 
@@ -97,6 +99,7 @@ The default output folder is `models/tensorrt/`, so no config change is needed.
 model:
   fast_detector_engine: models/tensorrt/shelf_world_s.engine
   fast_hand_engine: models/tensorrt/hand_egohands_960.engine
+  fast_clip_engine: models/tensorrt/clip_vit_b16_fp16.engine
 ```
 
 Start the server and check the model line in the log:
@@ -140,14 +143,38 @@ Then change `model.fast_detector_engine` in `config/server.yaml` to:
 
 ## CLIP
 
-CLIP (`openai/clip-vit-base-patch16`) is not stored here. It is downloaded from Hugging Face
-once and cached under `~/.cache/huggingface`. If the laptop must run offline, pre-download it:
+CLIP (`openai/clip-vit-base-patch16`) is downloaded from Hugging Face once and cached under
+`~/.cache/huggingface`. If the laptop must run offline, pre-download it:
 
 ```bash
 python -c 'from transformers import CLIPModel, CLIPProcessor; \
 CLIPProcessor.from_pretrained("openai/clip-vit-base-patch16"); \
 CLIPModel.from_pretrained("openai/clip-vit-base-patch16")'
 ```
+
+Only the **image encoder** gets a TensorRT engine; the text encoder stays in PyTorch because
+prompts are embedded once per shopping-list change, not per frame. Build the image engine:
+
+```bash
+python models/download_clip.py          # once, while online (also proves offline loading)
+python models/export_clip_tensorrt.py \
+  --model models/clip-vit-base-patch16 \
+  --out models/tensorrt/clip_vit_b16_fp16.engine
+```
+
+`models/download_clip.py` stores the CLIP model and processor under
+`models/clip-vit-base-patch16/`; the server loads that folder with `local_files_only=True`, so
+startup never contacts the Hugging Face Hub. The folder is gitignored. Passing it to the export
+script also makes the export itself offline.
+
+The script exports the vision tower to ONNX, converts the graph to FP16 and builds the engine.
+TensorRT 11 removed the old `BuilderFlag.FP16` switch, so precision comes from the converted
+graph; the script adds the input cast that TensorRT's strict type checks require. It then runs
+the engine and PyTorch on the same batch and prints the cosine similarity (0.999995 on the
+reference laptop). A score below 0.99 aborts the export.
+
+If `fast_clip_engine` points at a missing or broken engine, the server logs a warning and falls
+back to the PyTorch CLIP path. That works, but costs about 10 ms more per ten crops.
 
 ## CUDA check
 
