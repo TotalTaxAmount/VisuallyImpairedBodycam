@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import time
@@ -9,11 +8,8 @@ DEFAULT_RESET_PIN = 4
 
 
 class Tlv320Dac:
-    """Reset and configure one TLV320DAC3100 for stereo headphone playback."""
-
     def __init__(self, sample_rate: int, reset_pin: int = DEFAULT_RESET_PIN,
                  address: int = DEFAULT_ADDRESS):
-        # Imported here so laptops without GPIO/I2C support can still import this module.
         import adafruit_tlv320
         import board
         import busio
@@ -34,7 +30,6 @@ class Tlv320Dac:
             self._dac.speaker_output = False
             self._dac.headphone_output = True
 
-            # Leave the codec near unity gain; the project's software volume does the rest.
             self._dac.dac_volume = -3.0
             self._dac.headphone_volume = 0.0
             self._dac.headphone_left_gain = 0
@@ -45,7 +40,6 @@ class Tlv320Dac:
             raise
 
     def close(self) -> None:
-        """Power down the headphone output and release GPIO/I2C resources."""
         if self._dac is not None:
             try:
                 self._dac.headphone_output = False

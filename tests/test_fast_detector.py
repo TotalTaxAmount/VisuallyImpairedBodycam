@@ -1,4 +1,3 @@
-
 import numpy as np
 import pytest
 from conftest import ROOT
@@ -19,17 +18,11 @@ from slr.server.grocery_taxonomy import DETECTOR_CLASSES, HAND_CLASS
 
 
 def item(item_id, prompts=(), spoken=None, min_score=None):
-    """A small catalog entry for the tests."""
     return CatalogItem(id=item_id, spoken=spoken or item_id,
                        prompts=tuple(prompts), min_score=min_score)
 
 
 def fake_encoder(texts):
-    """Deterministic 'CLIP': a 3-D vector from words that appear in the prompt.
-
-    This lets us check grouping and averaging without a model. The values are arbitrary;
-    only their relative direction matters.
-    """
     rows = []
     for text in texts:
         lowered = text.lower()
@@ -41,19 +34,12 @@ def fake_encoder(texts):
     return np.array(rows, dtype=np.float32)
 
 
-# --------------------------------------------------------------------------- vocabulary
-
-
 def test_detector_classes_are_generic_boxes():
-    """The YOLO-World vocabulary is generic containers, never item labels."""
     assert DETECTOR_CLASSES == (
         "product", "package", "can", "bottle", "box", "bag", "jar", "container",
     )
     assert "soda" not in DETECTOR_CLASSES and "pasta" not in DETECTOR_CLASSES
     assert HAND_CLASS == "hand"
-
-
-# --------------------------------------------------------------------------- prompt bank
 
 
 def test_prompt_bank_matches_the_item_order():
@@ -65,14 +51,12 @@ def test_prompt_bank_matches_the_item_order():
 
 
 def test_prompt_bank_has_a_variant_for_every_container():
-    """A box YOLO calls 'can' gets a prompt that says 'a can of X'."""
     bank = build_prompt_bank([item("coke", ["a red can of Coke"])], fake_encoder, 0.3)
     assert set(bank.by_label) == {"package", "can", "bottle", "box", "bag", "jar", "container"}
     assert bank.by_label["can"].shape == (1, bank.any.shape[1])
 
 
 def test_prompts_are_averaged_and_normalized():
-    """The item vector is the normalized mean of its prompts, so cosine = dot product."""
     bank = build_prompt_bank([item("coke", ["a red can of Coke", "a can of Coca-Cola"])],
                              fake_encoder, 0.3)
     vector = bank.any[0]
@@ -92,7 +76,6 @@ def test_an_item_without_prompts_gets_a_generated_one():
 
 
 def test_custom_items_are_prompted_as_photos_presets_as_written():
-    """Custom items read as photos ("a photo of a can of X"); presets keep their wording."""
     seen = []
 
     def recording(texts):
@@ -117,7 +100,6 @@ def test_per_item_threshold_overrides_the_global_one():
 
 
 def test_bank_key_changes_when_a_prompt_changes():
-    """The cache must notice an edited prompt, not only a different item id."""
     from slr.server.fast_detector import prompt_bank_key
 
     a = [item("coke", ["a can of Coke"])]
@@ -127,11 +109,7 @@ def test_bank_key_changes_when_a_prompt_changes():
                                                             0.3, True)
 
 
-# --------------------------------------------------------------------------- scoring
-
-
 def test_score_crops_uses_the_box_label_variant():
-    """A 'can' crop is scored against the can prompts; other labels use the generic ones."""
     bank = PromptBank(
         ids=("a", "b"),
         min_scores=(0.2, 0.2),
@@ -140,11 +118,8 @@ def test_score_crops_uses_the_box_label_variant():
     )
     features = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
     scores = score_crops(features, bank, ["can", "bottle"])
-    assert np.allclose(scores[0], [0.0, 1.0])      # can variant flips the order
-    assert np.allclose(scores[1], [0.0, 1.0])      # bottle falls back to the any matrix
-
-
-# --------------------------------------------------------------------------- decision rule
+    assert np.allclose(scores[0], [0.0, 1.0])
+    assert np.allclose(scores[1], [0.0, 1.0])
 
 
 def test_choose_item_accepts_a_clear_winner():
@@ -152,7 +127,6 @@ def test_choose_item_accepts_a_clear_winner():
 
 
 def test_choose_item_rejects_a_close_call():
-    """Coke vs Sprite too close to call: say nothing rather than guess."""
     assert choose_item(np.array([0.310, 0.305]), ("coke", "sprite"), (0.3, 0.3), 0.02) is None
 
 
@@ -161,13 +135,11 @@ def test_choose_item_rejects_below_the_threshold():
 
 
 def test_choose_item_respects_a_per_item_threshold():
-    """The top box still has to clear its own threshold, not just the global one."""
     assert choose_item(np.array([0.31, 0.20]), ("a", "b"), (0.40, 0.10), 0.0) is None
     assert choose_item(np.array([0.41, 0.20]), ("a", "b"), (0.40, 0.10), 0.0) == ("a", 0.41)
 
 
 def test_choose_item_with_one_item_ignores_the_margin():
-    """There is no runner-up to compare with, so only the threshold decides."""
     assert choose_item(np.array([0.31]), ("a",), (0.30,), 0.5) == ("a", 0.31)
 
 
@@ -175,23 +147,17 @@ def test_choose_item_with_an_empty_list_is_none():
     assert choose_item(np.array([]), (), (), 0.02) is None
 
 
-# --------------------------------------------------------------------------- boxes
-
-
 def test_prepare_crop_expands_and_pads_square():
-    """Crops get a 10% margin and a grey square pad, matching the classifier training data."""
     pytest.importorskip("cv2")
     frame = np.full((100, 100, 3), 200, dtype=np.uint8)
     crop = prepare_crop(frame, (30, 40, 70, 60), 0.10)
     assert crop is not None
     assert crop.shape == (48, 48, 3)
-    # 40x20 box -> 48x24 crop; the 12 rows above and below are grey padding.
     assert tuple(crop[0, 0]) == (114, 114, 114)
     assert tuple(crop[-1, 0]) == (114, 114, 114)
 
 
 def test_class_aware_nms_keeps_best_per_class():
-    """Overlapping boxes of the same class collapse; different classes are independent."""
     pytest.importorskip("torch")
     pytest.importorskip("torchvision")
     products = [
@@ -204,22 +170,16 @@ def test_class_aware_nms_keeps_best_per_class():
 
 
 def test_top_candidates_keeps_the_most_confident_boxes():
-    """CLIP cost is per crop, so a dense shelf must not send every box through it."""
     crops = [np.zeros((10, 10, 3), dtype=np.uint8) for _ in range(5)]
     cands = [{"detector_score": s} for s in (0.2, 0.9, 0.4, 0.8, 0.1)]
     kept_crops, kept = top_candidates(crops, cands, 2)
     assert len(kept_crops) == 2
     assert [c["detector_score"] for c in kept] == [0.9, 0.8]
-    # A limit of zero or a short list leaves everything alone.
     assert top_candidates(crops, cands, 0) == (crops, cands)
     assert top_candidates(crops, cands, 10) == (crops, cands)
 
 
-# --------------------------------------------------------------------------- config
-
-
 def test_shipped_config_uses_fast_grocery():
-    """The shipped server.yaml points at the S detector and EgoHands engines."""
     cfg = load_server_config()
     assert cfg.model.backend == "fast_grocery"
     assert cfg.model.fast_detector_engine == "models/tensorrt/shelf_world_s.engine"
@@ -231,25 +191,21 @@ def test_shipped_config_uses_fast_grocery():
 
 
 def test_shipped_thresholds_match_the_calibration():
-    """The cosine-scale numbers come from reports/clip_item_calibration.md."""
     cfg = load_server_config()
     assert cfg.model.fast_item_min_score == 0.25
     assert cfg.model.fast_item_margin == 0.02
     assert cfg.model.fast_prompt_from_box is True
-    # Cost controls: CLIP is per crop, so the frame limits the box count.
     assert cfg.model.fast_detector_conf == 0.10
     assert cfg.model.fast_min_box == 40
     assert cfg.model.fast_clip_max_crops == 24
     assert cfg.model.fast_clip_engine == "models/tensorrt/clip_vit_b16_fp16.engine"
     assert cfg.model.fast_clip_dir == "models/clip-vit-base-patch16"
-    # The softmax probability threshold is gone; the name would silently mistune the model.
     assert "fast_clip_conf" not in ModelConfig.model_fields
     assert cfg.guidance.conf_find == 0.30
     assert cfg.guidance.conf_identify == 0.33
 
 
 def test_missing_engine_is_a_clear_error():
-    """A missing detector engine fails before any model download or CUDA work."""
     cfg = load_server_config()
     cfg.model.fast_detector_engine = "models/tensorrt/does-not-exist.engine"
     with pytest.raises(ValueError, match="fast_detector_engine not found"):

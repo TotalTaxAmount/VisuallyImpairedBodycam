@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import logging
@@ -15,31 +14,18 @@ from slr.common.types import Detection
 from slr.server.detector import pick_device
 from slr.server.grocery_taxonomy import DETECTOR_CLASSES, HAND_CLASS
 
-# Ultralytics checks for internet access on import and can post anonymous analytics. This is
-# an offline product: set the switch before the package is imported anywhere in the server.
 os.environ.setdefault("YOLO_OFFLINE", "1")
 
 log = logging.getLogger(__name__)
 
-# Container words used to turn YOLO's generic box label into a better prompt:
-# a box labelled "can" is compared with "a can of Coke" (for a custom item, "a photo of a
-# can of Coke") as well as the curated prompts.
-# "product" is not a container, so it is left out.
 PROMPT_LABELS: tuple[str, ...] = tuple(label for label in DETECTOR_CLASSES if label != "product")
 
 
-
 def _pooled(output):
-    """Return the pooled embedding from either an output object or a bare tensor.
-
-    Transformers versions differ: some return ``BaseModelOutputWithPooling`` and
-    others return the tensor directly from ``get_*_features``.
-    """
     return output.pooler_output if hasattr(output, "pooler_output") else output
 
 
 def model_dtype_inputs(inputs, model):
-    """Cast floating-point inputs to the model's dtype (FP16 on CUDA)."""
     import torch
 
     dtype = next(model.parameters()).dtype
@@ -52,12 +38,6 @@ def model_dtype_inputs(inputs, model):
 
 
 def prepare_crop(frame: np.ndarray, box, margin: float = 0.10) -> np.ndarray | None:
-    """Expand a detector box, crop it, and pad it to a square with grey.
-
-    The 10% margin and square grey pad match the classifier-development crops and
-    stop bottles/bags from being squashed into a rectangle. The grey value is
-    ``(114, 114, 114)`` in BGR, the same for every channel.
-    """
     import cv2
 
     height, width = frame.shape[:2]
@@ -84,7 +64,6 @@ def prepare_crop(frame: np.ndarray, box, margin: float = 0.10) -> np.ndarray | N
 
 
 def class_aware_nms(products: list[dict], iou_threshold: float) -> list[dict]:
-    """Keep the highest-confidence box per class, removing overlapping duplicates."""
     if not products:
         return []
     import torch
@@ -106,12 +85,6 @@ def class_aware_nms(products: list[dict], iou_threshold: float) -> list[dict]:
 
 def top_candidates(crops: list[np.ndarray], candidates: list[dict],
                    limit: int) -> tuple[list[np.ndarray], list[dict]]:
-    """Keep the ``limit`` boxes YOLO was most confident about.
-
-    CLIP is linear in the number of crops, so a dense shelf with 80 boxes would otherwise
-    spend ~160 ms naming them. The boxes dropped here are the ones the detector itself was
-    least sure about; the confinement of the shopping list still decides what is named.
-    """
     if limit <= 0 or len(crops) <= limit:
         return crops, candidates
     order = sorted(range(len(crops)), key=lambda i: candidates[i]["detector_score"],
@@ -119,12 +92,8 @@ def top_candidates(crops: list[np.ndarray], candidates: list[dict],
     return [crops[i] for i in order], [candidates[i] for i in order]
 
 
-# --------------------------------------------------------------------------- prompt bank
-
-
 @dataclass(frozen=True)
 class PromptBank:
-
     ids: tuple[str, ...]
     min_scores: tuple[float, ...]
     any: np.ndarray
@@ -137,13 +106,11 @@ class PromptBank:
 
 
 def prompt_bank_key(items: Sequence[CatalogItem], min_score: float, from_box: bool) -> tuple:
-    """Everything that changes the text vectors (and therefore requires a rebuild)."""
     return (tuple((it.id, it.spoken, it.prompts, it.min_score, it.preset) for it in items),
             float(min_score), bool(from_box))
 
 
 def _mean_normalized(features: np.ndarray, rows: list[int]) -> np.ndarray:
-    """Average rows and normalize the result (so a cosine is a dot product)."""
     mean = features[rows].mean(axis=0)
     norm = float(np.linalg.norm(mean))
     return mean / norm if norm else mean
@@ -151,12 +118,6 @@ def _mean_normalized(features: np.ndarray, rows: list[int]) -> np.ndarray:
 
 def build_prompt_bank(items: Sequence[CatalogItem], encode: Callable[[list[str]], np.ndarray],
                       min_score: float, from_box: bool = True) -> PromptBank:
-    """Build the text vectors for ``items``.
-
-    ``encode`` turns a list of prompt strings into a ``(n, dim)`` matrix of normalized CLIP
-    text vectors. It is a parameter so the grouping and averaging can be tested without
-    loading CLIP.
-    """
     unique: list[str] = []
     ids_by_text: dict[str, int] = {}
 
@@ -170,10 +131,8 @@ def build_prompt_bank(items: Sequence[CatalogItem], encode: Callable[[list[str]]
             unique.append(text)
         return ids_by_text[text]
 
-    # Per item, per group name, the text ids that make up that vector.
     groups: list[dict[str, list[int]]] = []
     for item in items:
-        # Presets as written; custom items always worded as photos (catalog.item_prompts).
         base = list(item_prompts(item))
         labels = PROMPT_LABELS if from_box else ()
         generated = [text_id(box_prompt(item, label)) for label in labels]
@@ -202,11 +161,6 @@ def build_prompt_bank(items: Sequence[CatalogItem], encode: Callable[[list[str]]
 
 def score_crops(image_features: np.ndarray, bank: PromptBank,
                 labels: Sequence[str]) -> np.ndarray:
-    """Cosine score of every crop against every list item, shape ``(n_crops, n_items)``.
-
-    A crop's YOLO label selects the prompt variant for that container when one exists:
-    a "can" box is compared with "a can of Coke", not only with the generic prompts.
-    """
     scores = image_features @ bank.any.T
     if bank.by_label:
         for label in set(labels):
@@ -231,18 +185,10 @@ def choose_item(scores: np.ndarray, ids: Sequence[str], min_scores: Sequence[flo
     return str(ids[best]), float(scores[best])
 
 
-# --------------------------------------------------------------------------- detector
-
-
 class FastGroceryDetector:
-    """The shipped detector: YOLO-World proposals, CLIP verification, EgoHands hands."""
-
     names: list[str]
 
     def __init__(self, cfg: ServerConfig, m: ModelConfig):
-        """Load both TensorRT engines and CLIP once. Runs in the detector thread."""
-        # Prefer a local copy of CLIP so a startup never touches the network. The download is
-        # a one-time setup step (`python models/download_clip.py`).
         clip_source = m.fast_clip_model
         clip_local = False
         if m.fast_clip_dir:
@@ -250,8 +196,6 @@ class FastGroceryDetector:
             if local_dir.is_dir():
                 clip_source = str(local_dir)
                 clip_local = True
-                # Defense in depth: even a library that ignores local_files_only must not
-                # reach the Hub while the server is running.
                 os.environ.setdefault("HF_HUB_OFFLINE", "1")
                 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
             else:
@@ -290,8 +234,6 @@ class FastGroceryDetector:
 
         self.detector = YOLO(str(self.detector_path))
         if not detector_baked:
-            # A plain .pt YOLO-World model has no baked classes; configure it the
-            # same way export_tensorrt.py does before exporting the engine.
             self.detector.set_classes(list(DETECTOR_CLASSES))
             log.info("configured YOLO-World detector classes %s", list(DETECTOR_CLASSES))
 
@@ -323,8 +265,6 @@ class FastGroceryDetector:
         log.info("CLIP loaded from %s%s", clip_source,
                  " (offline)" if clip_local else " (Hub/cache)")
 
-        # Optional TensorRT engine for the image encoder. Text prompts stay in PyTorch: they
-        # are embedded once per list change, so they cost nothing per frame.
         self.clip_engine = None
         if m.fast_clip_engine:
             engine_path = cfg.path(m.fast_clip_engine)
@@ -339,13 +279,10 @@ class FastGroceryDetector:
                 except Exception:
                     log.exception("CLIP TensorRT engine failed to load; using PyTorch CLIP")
 
-        # Acceptance numbers (see docs/clip-item-verification.md and the calibration report).
         self.min_score = float(m.fast_item_min_score)
         self.margin = float(m.fast_item_margin)
         self.from_box = bool(m.fast_prompt_from_box)
 
-        # The current shopping list and its text vectors. ``set_items`` may be called from
-        # the event loop while the detector thread is working, hence the lock.
         self._lock = threading.Lock()
         self._items: tuple[CatalogItem, ...] = ()
         self._bank: PromptBank | None = None
@@ -358,20 +295,12 @@ class FastGroceryDetector:
             self.hand_path.name if self.hand_path is not None else "off",
         )
 
-    # ------------------------------------------------------------------ list wiring
-
     def set_items(self, items: Sequence[CatalogItem]) -> None:
-        """Tell the detector which items are on the shopping list.
-
-        Cheap: only stores the tuple and updates ``names``. The text vectors are built on the
-        detector thread at the start of the next frame, so the event loop never runs CLIP.
-        """
         with self._lock:
             self._items = tuple(items)
             self.names = [item.id for item in items] + [HAND_CLASS]
 
     def _bank_for_current_items(self) -> PromptBank | None:
-        """Return the cached prompt bank, rebuilding it if the list or a prompt changed."""
         with self._lock:
             items = self._items
             cached = self._bank
@@ -386,10 +315,7 @@ class FastGroceryDetector:
         log.info("prompt bank rebuilt for %d list item(s): %s", len(bank.ids), list(bank.ids))
         return bank
 
-    # ------------------------------------------------------------------ model calls
-
     def _encode_texts(self, texts: list[str]) -> np.ndarray:
-        """CLIP text vectors, normalized and on the CPU (the bank is small)."""
         import torch
         import torch.nn.functional as F
 
@@ -402,12 +328,6 @@ class FastGroceryDetector:
         return features.float().cpu().numpy()
 
     def _embed_crops(self, crops: list[np.ndarray]) -> np.ndarray:
-        """CLIP image vectors, normalized, shape ``(n_crops, dim)``.
-
-        Uses the TensorRT engine when it loaded; otherwise the PyTorch CLIP path. A runtime
-        engine failure disables the engine for the rest of the process and falls back, so a
-        driver hiccup degrades speed instead of stopping the product.
-        """
         if self.clip_engine is not None:
             try:
                 return self.clip_engine.encode(crops)
@@ -433,26 +353,21 @@ class FastGroceryDetector:
         return np.concatenate(out, axis=0) if out else np.zeros((0, 1), dtype=np.float32)
 
     def warmup(self) -> None:
-        """Run one dummy frame and one dummy crop so the first real frame is fast."""
         dummy = np.zeros((480, 640, 3), dtype=np.uint8)
-        self._detect_products(dummy)          # builds the prompt bank if a list is loaded
+        self._detect_products(dummy)
         if self.hand_model is not None:
             self._detect_hands(dummy)
-        # Even a frame with no boxes must warm the CLIP image path.
         self._embed_crops([np.full((224, 224, 3), 114, dtype=np.uint8)])
 
     def detect(self, image: np.ndarray) -> list[Detection]:
-        """Return product and hand detections for one BGR frame, normalized 0..1."""
         if image is None or image.size == 0:
             return []
         products = self._detect_products(image)
         return products + self._detect_hands(image)
 
     def _detect_products(self, image: np.ndarray) -> list[Detection]:
-        """Run YOLO-World, verify each box against the list, and keep the matches."""
         bank = self._bank_for_current_items()
         if bank is None or bank.empty:
-            # No list, no targets: skip YOLO and CLIP entirely. Hands still work.
             return []
 
         result = self.detector.predict(
@@ -482,7 +397,6 @@ class FastGroceryDetector:
                 continue
             detector_label = str(result.names[int(class_id)]).lower()
             if HAND_CLASS in detector_label:
-                # Hands come from the dedicated EgoHands backend.
                 continue
             crop = prepare_crop(image, (x1, y1, x2, y2), 0.10)
             if crop is None:
@@ -516,7 +430,6 @@ class FastGroceryDetector:
         ]
 
     def _detect_hands(self, image: np.ndarray) -> list[Detection]:
-        """Run EgoHands and return its boxes as ``hand`` detections."""
         if self.hand_model is None:
             return []
         result = self.hand_model.predict(

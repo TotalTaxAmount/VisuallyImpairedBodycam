@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import os
@@ -10,28 +9,20 @@ from pathlib import Path
 
 import yaml
 
-# The entry keys a catalog file may use. Anything else is a typo and is rejected loudly.
 ENTRY_KEYS = {"spoken", "prompts", "aliases", "non_item", "min_score"}
 
-# Prompt used when an item has no curated prompts (every user-added item, at first).
-# The detector adds container-specific variants ("a can of Coke") on top of this at runtime.
 GENERIC_PROMPT = "a photo of {spoken}"
 
-# Safety bounds for prompts edited on the web page: enough for several templates, short
-# enough that a pasted essay cannot slow the CLIP text encoder to a crawl.
 MAX_PROMPTS = 12
 MAX_PROMPT_CHARS = 300
 
 
 class CatalogError(ValueError):
-    """Raised for a malformed catalog file, or a name that cannot become an id."""
-
     pass
 
 
 @dataclass(frozen=True)
 class CatalogItem:
-
     id: str
     spoken: str
     prompts: tuple[str, ...] = ()
@@ -42,11 +33,6 @@ class CatalogItem:
 
 
 def normalize_key(name: str) -> str:
-    """A comparison key: case, spacing, underscores and hyphens do not matter.
-
-    ``"Coca-Cola"``, ``"coca_cola"`` and ``"  COCA   COLA "`` all become ``"coca cola"``.
-    Accents are stripped so a file saved on a phone still matches ("café" -> "cafe").
-    """
     text = unicodedata.normalize("NFKD", str(name))
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
     text = re.sub(r"[-_]+", " ", text)
@@ -54,33 +40,21 @@ def normalize_key(name: str) -> str:
 
 
 def slugify(name: str) -> str:
-    """Turn a spoken name into a safe id. ``"Coca Cola"`` -> ``"coca_cola"``.
-
-    Raises CatalogError for a name with no letters or digits (e.g. "!!!").
-    """
     text = normalize_key(name)
     slug = re.sub(r"[^a-z0-9]+", "_", text).strip("_")
     if not slug:
         raise CatalogError(f"{name!r} is not a usable item name")
-    # Keep ids short enough to read on the debug screen and in logs.
     return slug[:40].strip("_")
 
 
 def default_prompts(spoken: str) -> tuple[str, ...]:
-    """The prompt an item gets when nobody wrote a better one."""
     return (GENERIC_PROMPT.format(spoken=spoken),)
 
 
-# Openings that already describe a picture; anything else gets "a photo of " in front.
 _PHOTO_OPENINGS = ("a photo of", "a photograph of", "photo of", "a picture of", "an image of")
 
 
 def as_photo_prompt(prompt: str) -> str:
-    """ "a red can of Coke" -> "a photo of a red can of Coke" (unchanged if already a photo).
-
-    CLIP was trained on captions of pictures, and on the team's snack photos a prompt worded
-    as a photo scores the real product clearly higher than the bare words do (DECISIONS.md).
-    """
     text = " ".join(str(prompt).split())
     if text.lower().startswith(_PHOTO_OPENINGS):
         return text
@@ -99,87 +73,56 @@ def item_prompts(item: CatalogItem) -> tuple[str, ...]:
 
 
 def box_prompt(item: CatalogItem, label: str) -> str:
-    """The prompt for a box YOLO-World labelled ``label``: "a can of X" for a preset,
-    "a photo of a can of X" for a custom item."""
     text = f"a {label} of {item.spoken}"
     return text if item.preset else as_photo_prompt(text)
 
 
 @dataclass
 class Catalog:
-    """Preset items plus the user's own, merged. Look up by id, spoken name or alias.
-
-    preset:    id -> CatalogItem from ``config/catalog.yaml``.
-    user:      id -> CatalogItem from ``data/catalog_user.yaml`` (overrides a preset).
-    user_path: where ``save_user`` writes. None keeps user items in memory only (tests).
-    """
-
     preset: dict[str, CatalogItem] = field(default_factory=dict)
     user: dict[str, CatalogItem] = field(default_factory=dict)
     user_path: Path | None = None
-    # Built once from the merged items; maps normalize_key(...) -> id.
     _by_key: dict[str, str] = field(default_factory=dict, init=False, repr=False)
-    # Modification time of the user file when last read/written (see changed_on_disk).
     _mtime: float | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self._reindex()
         self._remember_mtime()
 
-    # ------------------------------------------------------------------ lookups
-
     @property
     def items(self) -> tuple[CatalogItem, ...]:
-        """Every item, presets first (in file order), then user-only items."""
         merged = dict(self.preset)
         merged.update(self.user)
         return tuple(merged.values())
 
     @property
     def item_ids(self) -> tuple[str, ...]:
-        """Ids that may go on the shopping list (no ``hand``)."""
         return tuple(it.id for it in self.items if not it.non_item)
 
     def item(self, item_id: str) -> CatalogItem | None:
-        """Look up by exact id (the form the shopping list stores)."""
         return self.user.get(item_id) or self.preset.get(item_id)
 
     def resolve(self, name: str) -> CatalogItem | None:
-        """Find an item by id, spoken name or alias; None if the name is new."""
         item_id = self._by_key.get(normalize_key(name))
         return self.item(item_id) if item_id else None
 
     def spoken(self, item_id: str) -> str:
-        """The words for an id, falling back to a readable form of the id itself."""
         item = self.item(item_id)
         return item.spoken if item is not None else item_id.replace("_", " ")
 
     def spoken_map(self) -> dict[str, str]:
-        """id -> spoken name for every entry, including non-item classes.
-
-        This keeps the old ``load_classes`` contract (and therefore ``config/classes.yaml``)
-        working unchanged.
-        """
         return {it.id: it.spoken for it in self.items}
 
     def item_map(self) -> dict[str, str]:
-        """id -> spoken name for addable items only (the shopping list's menu)."""
         return {it.id: it.spoken for it in self.items if not it.non_item}
 
     def prompts_for(self, item: CatalogItem | str) -> tuple[str, ...]:
-        """The prompts CLIP uses: a preset's curated ones, or a custom item's photo prompts."""
         it = self.item(item) if isinstance(item, str) else item
         if it is None:
             raise CatalogError(f"unknown catalog item {item!r}")
         return item_prompts(it)
 
     def items_for(self, item_ids: list[str] | tuple[str, ...]) -> tuple[CatalogItem, ...]:
-        """Catalog entries for a shopping list, synthesizing ones that are not in the catalog.
-
-        A list can contain an id that is not in the catalog (an older list, or one written by
-        hand). Synthesizing keeps the detector running: the item gets a generated prompt
-        instead of crashing the server.
-        """
         out: list[CatalogItem] = []
         for item_id in item_ids:
             item = self.item(item_id)
@@ -189,27 +132,18 @@ class Catalog:
         return tuple(out)
 
     def is_preset(self, item_id: str) -> bool:
-        """True when the item is curated (so it has hand-written prompts)."""
         it = self.item(item_id)
         return bool(it is not None and it.preset)
 
-    # ------------------------------------------------------------------ edits
-
     def resolve_or_create(self, name: str) -> CatalogItem:
-        """Find the item, or create and save a user item for a new name.
-
-        This is how free text becomes a real item: "blue Gatorade" -> id ``blue_gatorade``
-        with a generated prompt. The entry is written to ``user_path`` immediately so a
-        restart does not lose it.
-        """
         found = self.resolve(name)
         if found is not None:
             return found
         item_id = slugify(name)
         existing = self.item(item_id)
-        if existing is not None:              # same slug, different spelling
+        if existing is not None:
             return existing
-        spoken = " ".join(str(name).split())  # tidy spacing, keep the user's case
+        spoken = " ".join(str(name).split())
         item = CatalogItem(id=item_id, spoken=spoken, prompts=(), preset=False)
         self.user[item_id] = item
         self._reindex()
@@ -217,7 +151,6 @@ class Catalog:
         return item
 
     def save_user(self) -> None:
-        """Write the user catalog atomically (no-op when there is no path)."""
         if self.user_path is None:
             return
         self.user_path.parent.mkdir(parents=True, exist_ok=True)
@@ -231,7 +164,6 @@ class Catalog:
         self._remember_mtime()
 
     def changed_on_disk(self) -> bool:
-        """True when another process (the CLI) edited the user catalog since we loaded it."""
         if self.user_path is None:
             return False
         try:
@@ -241,7 +173,6 @@ class Catalog:
         return mtime != self._mtime
 
     def reload_user(self) -> None:
-        """Re-read the user file (after the CLI edited it) and rebuild the lookup."""
         if self.user_path is None:
             return
         self.user = (read_catalog_file(self.user_path, preset=False)
@@ -250,7 +181,6 @@ class Catalog:
         self._remember_mtime()
 
     def _remember_mtime(self) -> None:
-        """Record the user file's timestamp so ``changed_on_disk`` only sees outside edits."""
         try:
             self._mtime = self.user_path.stat().st_mtime if self.user_path else None
         except FileNotFoundError:
@@ -258,12 +188,6 @@ class Catalog:
 
     def set_prompts(self, item_id: str, prompts: list[str] | tuple[str, ...],
                     spoken: str | None = None) -> CatalogItem:
-        """Replace an item's prompts and save the user catalog.
-
-        A preset is never edited in place: saving for a preset creates a user entry that
-        overrides it, so `config/catalog.yaml` stays a clean, versioned menu. An item that is
-        not in the catalog at all (a stale shopping-list id) is created as a user item.
-        """
         cleaned = tuple(" ".join(str(p).split()) for p in prompts if str(p).strip())
         if not item_id or slugify(item_id) != item_id:
             raise CatalogError(f"{item_id!r} is not a valid item id")
@@ -287,21 +211,14 @@ class Catalog:
         return item
 
     def restore_prompts(self, item_id: str) -> None:
-        """Drop a user override, restoring the preset (or the generated prompt).
-
-        For an item that only exists because the user added it, this removes the entry;
-        ``items_for`` still synthesizes a generated-prompt entry if it stays on the list.
-        """
         if item_id in self.user:
             del self.user[item_id]
             self._reindex()
             self.save_user()
 
     def _reindex(self) -> None:
-        """Rebuild the name -> id lookup after any change."""
         by_key: dict[str, str] = {}
         for it in self.items:
-            # setdefault keeps the first spelling, so a preset alias wins over a user alias.
             for key in (it.id, it.spoken, *it.aliases):
                 by_key.setdefault(normalize_key(key), it.id)
             by_key.setdefault(normalize_key(it.id.replace("_", " ")), it.id)
@@ -309,7 +226,6 @@ class Catalog:
 
 
 def _entry_to_dict(item: CatalogItem) -> dict:
-    """The YAML form of a user item, omitting empty fields."""
     out: dict = {"spoken": item.spoken}
     if item.prompts:
         out["prompts"] = list(item.prompts)
@@ -323,9 +239,7 @@ def _entry_to_dict(item: CatalogItem) -> dict:
 
 
 def _parse_entry(item_id: str, value, path: Path, preset: bool) -> CatalogItem:
-    """Turn one YAML entry into a CatalogItem, with clear errors for bad files."""
     if isinstance(value, str):
-        # Legacy shape from config/classes.yaml:   pasta: pasta
         return CatalogItem(id=item_id, spoken=value, preset=preset)
     if not isinstance(value, dict):
         raise CatalogError(f"{path}: item {item_id!r} must be a name or a mapping")
@@ -360,12 +274,6 @@ def _parse_entry(item_id: str, value, path: Path, preset: bool) -> CatalogItem:
 
 
 def read_catalog_file(path: Path, preset: bool) -> dict[str, CatalogItem]:
-    """Read one catalog YAML file. Accepts the new ``items:`` block and the old ``classes:``.
-
-    The old shape is what ``config/classes.yaml`` and ``config/classes_coco.yaml`` use:
-    ``classes: {pasta: pasta}``. Keeping it readable means the migration needs no big-bang
-    edit and the trained-model class files still load.
-    """
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except FileNotFoundError as e:
@@ -391,10 +299,6 @@ def read_catalog_file(path: Path, preset: bool) -> dict[str, CatalogItem]:
 
 
 def load_catalog(path: Path, user_path: Path | None = None) -> Catalog:
-    """Load the preset catalog, then merge the user's additions on top.
-
-    A missing user file is normal: it appears the first time somebody adds an item.
-    """
     preset = read_catalog_file(Path(path), preset=True)
     user: dict[str, CatalogItem] = {}
     if user_path is not None and Path(user_path).exists():

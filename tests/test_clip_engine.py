@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import numpy as np
@@ -23,7 +22,6 @@ def test_clip_engine_returns_normalized_embeddings():
     assert out.shape == (2, 512)
     assert np.allclose(np.linalg.norm(out, axis=1), 1.0, atol=1e-4)
 
-    # Four crops with a batch size of two must produce four rows, in order.
     out = engine.encode(crops * 2)
     assert out.shape == (4, 512)
     assert np.allclose(out[0], out[2], atol=1e-4)

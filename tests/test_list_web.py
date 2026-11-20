@@ -1,5 +1,3 @@
-"""The shopping list web editor (FR-4): page, static files and JSON posts."""
-
 import json
 import re
 import urllib.error
@@ -26,14 +24,11 @@ KNOWN = load_catalog(ROOT / "config/catalog.yaml").item_map()
 def test_page_works_without_javascript():
     items = [ListItem("pasta", FOUND), ListItem("tomato_sauce", PENDING)]
     page = render_page(items, 1, KNOWN, "Added pasta.")
-    # Every action is a real form post.
     for action in ("add", "remove", "current", "reset", "clear"):
         assert f'action="/list/{action}"' in page
-    # Items are added only by voice or the free-text box (with suggestions): no picture catalog.
     assert len(re.findall(r'action="/list/add"', page)) == 1
     assert '<option value="tomato sauce">' in page
     assert "<img" not in page and 'class="tile' not in page
-    # Short visible button text; the item's name is in the accessible label.
     assert 'aria-label="Remove Pasta">Remove</button>' in page
     assert 'aria-label="Make Pasta current">Make current</button>' in page
     assert 'role="status"' in page and "Added pasta." in page
@@ -86,10 +81,9 @@ def test_static_files_are_served(server):
     base, _ = server
     assert set(STATIC) == {"editor.css", "editor.js"}
     assert _get(base + "/static/editor.css")[:2] == (200, "text/css; charset=utf-8")
-    # Nothing outside the bundled files, and no path tricks.
     assert _get(base + "/static/../list_web.py")[0] == 404
     assert _get(base + "/static/catalog.py")[0] == 404
-    assert _get(base + "/catalog/milk.svg")[0] == 404   # the item pictures are gone
+    assert _get(base + "/catalog/milk.svg")[0] == 404
 
 
 def test_post_answers_json_for_the_script_and_redirects_otherwise(server):
@@ -118,9 +112,6 @@ def test_post_answers_json_for_the_script_and_redirects_otherwise(server):
     assert e.value.headers["Location"] == "/?msg=Added%20milk."
     assert [it.name for it in items] == ["coffee", "milk"]
 
-
-# --------------------------------------------------------------------------- free text + prompts
-# (merged from the partner's tests/test_list_web.py, 2026-11-12)
 
 from urllib.parse import urlencode  # noqa: E402
 
@@ -156,7 +147,7 @@ def test_render_items_marks_status_and_current_item():
 def test_render_page_includes_live_update_hooks():
     page = render_page([ListItem("cheerios")], 0, SMALL)
     assert 'id="items"' in page and 'data-version="' in page
-    assert static_url("editor.js") in page        # the script polls /list/state.json
+    assert static_url("editor.js") in page
     assert '<noscript><meta http-equiv="refresh" content="3"></noscript>' in page
 
 
@@ -180,17 +171,14 @@ def test_state_payload_has_version_items_and_html():
 
 
 def test_render_page_offers_free_text_with_preset_suggestions():
-    """The add box is a real text input with a datalist, not a closed drop-down."""
     page = render_page([ListItem("cheerios")], 0, SMALL)
     assert 'name="item" list="item-names"' in page
     assert '<datalist id="item-names">' in page
     assert '<option value="Milk"></option>' in page
-    # The prompt editor stays at /prompts but is not linked from the list page.
     assert 'href="/prompts"' not in page
 
 
 def test_render_items_does_not_mention_generated_prompts():
-    # The list stays plain: prompt quality is only shown on the prompts page.
     markup = render_items([ListItem("cheerios"), ListItem("milk")], 0, SMALL, uncurated={"milk"})
     assert "generated prompts" not in markup
 
@@ -201,7 +189,7 @@ def test_prompt_index_and_edit_page_render():
     edit = render_prompt_edit(ENTRY)
     assert 'name="prompts"' in edit and "a package of pasta" in edit
     assert "Save prompts" in edit
-    assert "Restore the preset prompts" not in edit   # nothing to restore yet
+    assert "Restore the preset prompts" not in edit
 
 
 def test_prompt_edit_page_escapes_user_text():
@@ -229,7 +217,7 @@ def test_prompts_endpoint_saves_and_shows_the_message():
         body = urlencode({"item": "pasta", "prompts": "a blue pasta box", "action": "save"}).encode()
         with urllib.request.urlopen(urllib.request.Request(base + "/prompts", data=body,
                                                            method="POST"), timeout=5) as r:
-            page = r.read().decode()                  # urllib follows the 303
+            page = r.read().decode()
     finally:
         srv.stop()
     assert calls == [("pasta", "a blue pasta box", "save")]
@@ -237,7 +225,6 @@ def test_prompts_endpoint_saves_and_shows_the_message():
 
 
 def test_shared_prompt_helpers_edit_the_user_catalog(tmp_path):
-    """The prompt editor logic used by both the server and `slr list web`."""
     cat = load_catalog(ROOT / "config/catalog.yaml", tmp_path / "catalog_user.yaml")
     entry = next(e for e in prompt_entries(cat, ["kombucha"]) if e["id"] == "kombucha")
     assert entry["on_list"] and entry["generated"] and not entry["preset"]

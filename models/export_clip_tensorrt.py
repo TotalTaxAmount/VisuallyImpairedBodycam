@@ -12,8 +12,6 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class _VisionTower:
-    """Wrap a HuggingFace CLIP model so ONNX sees one tensor in, one tensor out."""
-
     def __new__(cls, clip_model):
         import torch
         from torch import nn
@@ -32,7 +30,6 @@ class _VisionTower:
 
 
 def _load_clip(model_name: str):
-    """Load CLIP from a local folder (offline) or from the Hub/cache (first-time setup)."""
     from transformers import CLIPModel
 
     return CLIPModel.from_pretrained(
@@ -40,7 +37,6 @@ def _load_clip(model_name: str):
 
 
 def export_onnx(model_name: str, onnx_path: Path, max_batch: int) -> None:
-    """Write the vision tower to ONNX with a dynamic batch dimension."""
     import torch
 
     print(f"Loading {model_name} ...", flush=True)
@@ -57,11 +53,9 @@ def export_onnx(model_name: str, onnx_path: Path, max_batch: int) -> None:
     try:
         torch.onnx.export(tower, dummy, str(onnx_path), dynamo=False, **kwargs)
     except TypeError:
-        # Older torch versions do not know the ``dynamo`` keyword.
         torch.onnx.export(tower, dummy, str(onnx_path), **kwargs)
     print(f"Wrote {onnx_path} ({onnx_path.stat().st_size / 1e6:.1f} MB)", flush=True)
 
-    # Sanity check the graph names: the runtime and the builder both use them.
     import onnx
     graph = onnx.load(str(onnx_path)).graph
     print("ONNX inputs: ", [i.name for i in graph.input])
@@ -78,12 +72,9 @@ def convert_to_fp16(onnx_path: Path) -> None:
         ) from e
 
     model = onnx.load(str(onnx_path))
-    # Keep the graph's inputs/outputs FP32 and insert explicit Cast nodes around the FP16
-    # body. TensorRT 11 strictly checks conv input/kernel types, so a half-converted graph
-    # with an FP32 input fails to parse.
     try:
         model = float16.convert_float_to_float16(model, keep_io_types=True)
-    except Exception as e:  # some ops have no FP16 kernel; keep them FP32
+    except Exception as e:
         print(f"FP16 conversion issue ({e}); converting with FP32 fallbacks", flush=True)
         model = float16.convert_float_to_float16(model, keep_io_types=True,
                                                  op_block_list=["LayerNormalization"])
@@ -106,7 +97,6 @@ def add_input_cast(onnx_path: Path) -> None:
     for node in graph.node:
         if node.name == cast.name:
             continue
-        # Cast-to-FLOAT nodes belong to the Shape branch; leave those on the FP32 input.
         if node.op_type == "Cast" and any(a.name == "to" and a.i == TensorProto.FLOAT
                                           for a in node.attribute):
             continue
@@ -119,14 +109,11 @@ def add_input_cast(onnx_path: Path) -> None:
 
 def build_engine(onnx_path: Path, engine_path: Path, batch: int, max_batch: int,
                  workspace_gb: float, fp32: bool) -> None:
-    """Build and serialize the TensorRT engine."""
     import tensorrt as trt
 
     trt.init_libnvinfer_plugins(None, "")
     logger = trt.Logger(trt.Logger.INFO)
     builder = trt.Builder(logger)
-    # TensorRT 10/11 only support explicit-batch networks and removed the flag; older
-    # versions need it. Passing 0 is correct on the new API.
     flags = 0
     if hasattr(trt.NetworkDefinitionCreationFlag, "EXPLICIT_BATCH"):
         flags = 1 << int(trt.NetworkDefinitionCreationFlag.EXPLICIT_BATCH)
@@ -160,7 +147,6 @@ def build_engine(onnx_path: Path, engine_path: Path, batch: int, max_batch: int,
 
 
 def verify(engine_path: Path, model_name: str) -> float:
-    """Run the engine and PyTorch on the same batch; return the cosine similarity."""
     import tensorrt as trt
     import torch
     import torch.nn.functional as F
@@ -238,7 +224,6 @@ def main() -> int:
 
     if args.keep_onnx:
         return build(Path(args.keep_onnx))
-    # A 345 MB ONNX file should not stay in /tmp after the engine exists.
     with tempfile.TemporaryDirectory(prefix="clip_onnx_") as tmp:
         return build(Path(tmp) / "clip_vision.onnx")
 

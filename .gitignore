@@ -1,8 +1,3 @@
-# .gitignore: files and folders that git should NOT track. Each line is a pattern; a
-# trailing / means "a folder", * matches anything, ** matches any depth of sub-folders,
-# and a line starting with ! is an exception ("do track this after all").
-
-# Python build leftovers and the virtual environment (recreated with pip install)
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -13,14 +8,12 @@ build/
 dist/
 .direnv
 
-# Runtime data: ignored except the example shopping list
 data/*
 !data/shopping_list.example.yaml
 !data/replay/
 data/replay/*
 !data/replay/README.md
 
-# Model weights are large: ignore them, keep eval reports
 models/**/*.pt
 models/**/*.onnx
 models/**/*.engine
@@ -34,13 +27,11 @@ runs/
 *.pt
 yolo*.pt
 
-# Operating-system and editor clutter
 .DS_Store
 Thumbs.db
 .idea/
 .vscode/
 
-# the released model is small enough to version (TR-15)
 !models/grocereye_a/best.pt
 !models/grocereye_a/results.csv
 !models/grocereye_p6k2/best.pt
@@ -51,5 +42,4 @@ Thumbs.db
 !models/hand_best.pt
 !models/yolov8s-worldv2.pt
 
-# Whisper speech models (downloaded by `slr voice download-model`)
 models/whisper/
