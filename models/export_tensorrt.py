@@ -6,6 +6,7 @@ import os
 import shutil
 from pathlib import Path
 
+# Export is an offline operation for this project (all weights are local).
 os.environ.setdefault("YOLO_OFFLINE", "1")
 
 from ultralytics import YOLO

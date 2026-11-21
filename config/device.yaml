@@ -1,77 +1,113 @@
+# Device (Raspberry Pi Zero 2 W) configuration. Pins live in controls.yaml.
+#
+# What this file is for
+#   Everything about how the wearable device behaves that is NOT a pin number: where to
+#   find the laptop, camera size, how frames are streamed, how audio is played, how the
+#   volume dial is read, how reconnects work, and where files are kept.
+#
+# Who reads it
+#   The device program (slr/device/main.py) at startup, via slr/common/config.py which
+#   checks every key and value. A misspelled key is an error, so you will know at once.
+#   FR-xx and NFR-xx are requirement numbers from the product spec, PRD.pdf.
+#
+# How to edit safely
+#   Keep the indentation (two spaces per level). Times are in seconds unless the name ends
+#   in _ms (milliseconds). "null" means "not set / use the default". After editing, restart
+#   the service:  sudo systemctl restart slr-device
+
+# A name for this device; it appears in the laptop's logs.
 device_id: slr-01
 
+# How to reach the laptop server.
 server:
-  host: 192.168.1.3
-  ws_port: 8765
-  udp_port: 8766
-  http_port: 8767
-  discovery_timeout_s: 5.0
+  host: 192.168.1.3        # laptop hotspot address; "auto" = discover via mDNS (_slrslr._tcp)
+  ws_port: 8765          # WebSocket port: button events go up, spoken cues come down
+  udp_port: 8766         # UDP port: camera frames go up, acks come down
+  http_port: 8767        # HTTP port: the device downloads audio clips from here
+  discovery_timeout_s: 5.0   # how long to wait for an mDNS answer when host is "auto"
 
+# The camera. The Pi's USB webcam and the laptop's webcam are both read through OpenCV.
+# "picamera2" is still available for a CSI Camera Module; "file" plays a video file or a
+# folder of images (for tests / replay).
 camera:
-  backend: opencv
-  index: 0
-  file: null
-  width: 640
+  backend: opencv        # opencv | picamera2 | file
+  index: 0               # opencv backend: /dev/videoN (check `v4l2-ctl --list-devices`)
+  file: null             # file backend: video file or folder of images
+  width: 640             # capture size in pixels
   height: 480
 
+# Sending frames to the laptop. One frame is "in flight" at a time: the next is sent only
+# after the laptop acknowledges the previous one (or ack_timeout_ms passes).
 streaming:
-  max_fps: 20
-  ack_timeout_ms: 150
-  max_datagram_bytes: 60000
-  jpeg_quality_start: 75
-  jpeg_quality_step: 10
-  jpeg_quality_min: 40
-  jpeg_recover_ratio: 0.6
-  jpeg_recover_frames: 10
-  video_weak_s: 3.0
+  max_fps: 20                # never send more than this many frames per second
+  ack_timeout_ms: 150        # give up waiting for an ack after this long (milliseconds)
+  max_datagram_bytes: 60000  # a UDP packet must fit in this many bytes (header + JPEG)
+  jpeg_quality_start: 75     # JPEG quality 1..100; higher = sharper but bigger
+  jpeg_quality_step: 10      # lower quality by this much when a frame is too big
+  jpeg_quality_min: 40       # never go below this quality; skip the frame instead
+  jpeg_recover_ratio: 0.6   # step quality back up once frames are under 60% of the limit
+  jpeg_recover_frames: 10    # ... and only after this many small frames in a row
+  video_weak_s: 3.0         # FR-56: say "video connection weak" after this many seconds of no acks
 
+# Headphone output.
 audio:
-  backend: sounddevice
-  dac: tlv320dac3100
-  device: null
-  sample_rate: 22050
-  blocksize: 512
+  backend: sounddevice   # sounddevice | aplay | null
+  dac: tlv320dac3100     # tlv320dac3100 = configure it over I2C at startup; none = no setup
+  device: null           # ALSA / PortAudio device name or index; null = system default
+  sample_rate: 22050     # samples per second; matches the Piper voice clips
+  blocksize: 512         # audio buffer size in samples (smaller = lower delay, more CPU)
 
+# The volume knob. It is a potentiometer read through an MCP3002 analog-to-digital chip
+# over SPI. "buttons" uses the two fallback GPIO buttons; "keyboard" is for sim mode.
 volume:
-  source: adc
+  source: adc            # adc | buttons | keyboard
   adc:
-    spi_bus: 0
-    spi_device: 0
-    channel: 0
-    max_speed_hz: 1000000
+    spi_bus: 0           # MCP3002 on SPI0
+    spi_device: 0        # chip select: 0 = CE0 (GPIO 8), 1 = CE1 (GPIO 7)
+    channel: 0           # CH0 or CH1 (the MCP3002 has two inputs)
+    max_speed_hz: 1000000   # SPI clock speed (1 MHz)
+  # Raw MCP3002 counts (0..1023) at dial min / middle / max (FR-44). These were measured on
+  # the current dial and divider: 399 / 450 / 501. Re-run `slr device calibrate-volume` after
+  # changing the dial or wiring. The MCP3002 uses VDD as its reference (it has no separate VREF
+  # pin), so VDD must be 3.3 V. A reading at 0 or 1023 means the input is open or shorted.
   calibration:
     raw_min: 399
     raw_mid: 450
     raw_max: 501
-    curve: piecewise
-  sample_hz: 20
-  median_n: 5
-  hysteresis_steps: 0.5
-  settle_ms: 300
-  min_db: -30.0
-  max_db: 0.0
-  initial_level: 6
+    curve: piecewise     # piecewise | log
+  sample_hz: 20          # how many times per second the dial is read
+  median_n: 5            # take the median of the last 5 readings to ignore one-off spikes
+  hysteresis_steps: 0.5  # extra travel (in volume steps) needed before the level changes
+  settle_ms: 300         # announce "Volume N" only after the knob has been still this long
+  min_db: -30.0          # gain at level 1; level 0 is mute
+  max_db: 0.0            # gain at level 10
+  initial_level: 6       # volume at boot, before the dial has been read
 
+# Reconnecting to the laptop after the connection drops.
 connection:
-  reconnect_initial_s: 0.5
-  reconnect_max_s: 4.0
-  heartbeat_s: 2.0
-  http_timeout_s: 5.0
+  reconnect_initial_s: 0.5   # first retry after half a second ...
+  reconnect_max_s: 4.0   # keeps recovery well under the 10 s NFR-10 target
+  heartbeat_s: 2.0           # send a "still here" ping this often
+  http_timeout_s: 5.0        # give up on a clip download after this long
 
+# The command run when the shutdown combo is held (needs the sudoers rule from install_pi.sh).
 shutdown_command: [sudo, shutdown, -h, now]
 
+# Folders the device uses (relative to the repo folder).
 paths:
-  clip_cache: data/device_clips
-  system_clips: device_assets/system_clips
-  state_dir: data/device_state
+  clip_cache: data/device_clips          # audio clips downloaded from the laptop
+  system_clips: device_assets/system_clips   # built-in clips ("Starting up", "Volume 5" ...)
+  state_dir: data/device_state           # small saved state (e.g. a "first run done" marker)
 
+# Overrides applied by `slr sim` (and `slr device --sim`): webcam, keyboard, laptop speakers.
+# Only the keys listed here change; everything else above still applies.
 sim:
   server:
-    host: 127.0.0.1
+    host: 127.0.0.1      # the server runs on this same laptop
   camera:
-    backend: opencv
+    backend: opencv      # use the laptop webcam
   audio:
-    dac: none
+    dac: none            # no TLV320 on a laptop
   volume:
-    source: keyboard
-  shutdown_command: []
+    source: keyboard     # + and - keys instead of the dial
+  shutdown_command: []   # never power off the laptop

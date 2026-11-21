@@ -33,6 +33,7 @@ def main() -> int:
     model.save_pretrained(out)
     processor.save_pretrained(out)
 
+    # Verify exactly the call the server makes: local folder, no Hub lookup.
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     CLIPModel.from_pretrained(out, local_files_only=True)

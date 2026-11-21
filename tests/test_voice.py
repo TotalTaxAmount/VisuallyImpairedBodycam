@@ -1,3 +1,5 @@
+"""Voice commands (slr/server/voice.py): parsing, the assistant's replies, and the endpoints."""
+
 import json
 import urllib.request
 import wave
@@ -22,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CATALOG = load_catalog(ROOT / "config/catalog.yaml")
 KNOWN = CATALOG.item_map()
 ALIASES = load_aliases(ROOT / "config/voice_aliases.yaml", KNOWN)
+# Exactly what the server listens for: catalog names and aliases plus the voice aliases.
 PHRASES = VoiceAssistant(CATALOG, ALIASES, lambda op, arg: "", lambda: ([], 0, KNOWN)).phrases
 MODEL = ROOT / "models/vosk/vosk-model-small-en-us-0.15"
 
@@ -38,7 +41,7 @@ def test_aliases_only_name_known_items():
 @pytest.mark.parametrize("text, action, items", [
     ("add chips", "add", ["chips"]),
     ("Add Coca-Cola", "add", ["coca_cola_can"]),
-    ("add a soda", "add", ["soda"]),
+    ("add a soda", "add", ["soda"]),               # generic soda is still an item
     ("add a Pepsi", "add", ["soda"]),
     ("add Oreos and cookies", "add", ["oreo", "cookies"]),
     ("add a can of Campbell's soup", "add", ["chicken_noodle_soup"]),
@@ -46,10 +49,10 @@ def test_aliases_only_name_known_items():
     ("add cereal", "add", ["cereal"]),
     ("add Cheerios", "add", ["cheerios"]),
     ("add a coke please", "add", ["coca_cola_can"]),
-    ("add Lay's chips", "add", ["lays"]),
+    ("add Lay's chips", "add", ["lays"]),        # the longer name wins over "chips"
     ("add potato chips", "add", ["chips"]),
     ("add chips and milk", "add", ["chips", "milk"]),
-    ("tomato sauce", "add", ["tomato_sauce"]),
+    ("tomato sauce", "add", ["tomato_sauce"]),  # an item alone means add
     ("I need spaghetti", "add", ["pasta"]),
     ("add milk chocolate", "add", ["chocolate"]),
     ("remove the milk", "remove", ["milk"]),
@@ -76,8 +79,8 @@ def test_parse(text, action, items):
     ("add three bottles of water", ["water"], [3]),
     ("add two milk and chips", ["milk", "chips"], [2, 1]),
     ("add one more coke", ["coca_cola_can"], [1]),
-    ("add chips two my list", ["chips"], [1]),
-    ("add 500 rice", ["rice"], [20]),
+    ("add chips two my list", ["chips"], [1]),     # "two" (heard for "to") before no item
+    ("add 500 rice", ["rice"], [20]),               # capped
     ("remove 2 water", ["water"], [2]),
 ])
 def test_parse_quantities(text, items, counts):
@@ -97,19 +100,20 @@ def test_quantities_add_remove_read_and_undo_as_one_step(va):
     assert a.handle("add 3 water and chips") == (True, "Added 3 water and chips. 4 items on your list.")
     assert a.handle("what's on my list")[1] == "You have 4 items: 3 water and chips."
     assert a.handle("remove 2 water")[1] == "Removed 2 water. 2 items on your list."
-    assert a.handle("remove 5 chips")[1].startswith("Removed chips.")
+    assert a.handle("remove 5 chips")[1].startswith("Removed chips.")   # only one was there
     a.handle("add 4 milk")
     assert a.handle("undo")[1].startswith("Took 4 milk off your list.")
     assert lst.names() == ["water"]
 
 
 def test_items_typed_on_the_page_can_be_said_right_after(tmp_path):
+    """A free-text item (data/catalog_user.yaml) is sayable without a restart."""
     cat = load_catalog(ROOT / "config/catalog.yaml", tmp_path / "catalog_user.yaml")
     added = []
     a = VoiceAssistant(cat, {}, lambda op, arg: added.append(arg) or "ok",
                        lambda: ([], 0, cat.item_map()))
     assert parse("add kombucha", a.phrases).items == []
-    cat.resolve_or_create("kombucha")
+    cat.resolve_or_create("kombucha")          # what the page's add box does
     ok, msg = a.handle("add kombucha")
     assert ok and msg.startswith("Added kombucha.") and added == ["kombucha"]
     assert "kombucha" in a.vocabulary()
@@ -128,6 +132,8 @@ def test_join_words():
 
 
 class FakeList:
+    """Stands in for the server's list_op / page_data pair."""
+
     def __init__(self):
         self.items: list[ListItem] = []
 
@@ -190,6 +196,7 @@ def test_clear_needs_a_yes_and_can_be_undone(va):
     assert lst.names() == []
     a.handle("undo")
     assert sorted(lst.names()) == ["milk", "rice"]
+    # A yes with nothing asked does nothing.
     assert a.handle("yes")[0] is False
 
 
@@ -221,6 +228,8 @@ def test_transcribe_without_a_model_explains_why(va):
     with pytest.raises(Exception, match="slr voice download-model"):
         a.transcribe(b"\0\0" * 1600)
 
+
+# --------------------------------------------------------------------------- HTTP
 
 @pytest.fixture
 def server(va):
@@ -256,14 +265,23 @@ def test_voice_endpoint_without_model_says_how_to_set_it_up(server):
     assert reply["ok"] is False and "Press the button" in reply["message"]
 
 
+# --------------------------------------------------------------------------- live listening
+
 def test_items_settle_once_another_word_follows():
-    assert parse("add milk", PHRASES).settled == 0
+    assert parse("add milk", PHRASES).settled == 0           # may still become milk chocolate
     cmd = parse("add milk chocolate and", PHRASES)
     assert cmd.items == ["chocolate"] and cmd.settled == 1
     assert parse("add chips and milk", PHRASES).settled == 1
 
 
 class FakeRecognizer:
+    """Plays back a script of Vosk results: each feed() pops the next step.
+
+    A step is ("partial", text) for a running guess or ("final", text) for a finished sentence.
+    A final step may add a third element: what Whisper hears for that sentence (see
+    FakeChecker; pass ``free=True`` to attach one to the assistant with ``_session``).
+    """
+
     def __init__(self, steps, free=False):
         self.steps = list(steps)
         self.words = []
@@ -292,6 +310,8 @@ class FakeRecognizer:
 
 
 class FakeChecker:
+    """Stands in for Whisper: hears the third element of the recognizer's current step."""
+
     def __init__(self, recognizer):
         self.recognizer = recognizer
         self.calls = 0
@@ -303,6 +323,7 @@ class FakeChecker:
 
 
 def _listen(a, steps, free=True):
+    """Open a session on scripted results; ``free`` attaches the fake Whisper."""
     a.recognizer = FakeRecognizer(steps)
     a.checker = FakeChecker(a.recognizer) if free else None
     return a.session(a.open_session())
@@ -317,8 +338,8 @@ def _session(va, steps):
 def test_items_are_added_while_the_shopper_is_still_talking(va):
     a, lst, s = _session(va, [
         ("partial", "add"),
-        ("partial", "add chips"),
-        ("partial", "add chips and"),
+        ("partial", "add chips"),              # "chips" might still be "chips ..." : wait
+        ("partial", "add chips and"),          # now chips is certain
         ("partial", "add chips and milk"),
         ("partial", "add chips and milk chocolate"),
         ("final", "add chips and milk chocolate"),
@@ -328,8 +349,8 @@ def test_items_are_added_while_the_shopper_is_still_talking(va):
     assert [(e["kind"], e["item"]) for e in events] == [("item", "chips")]
     assert lst.names() == ["chips"]
     assert s.feed(b"") == [] and s.feed(b"") == []
-    events = s.feed(b"")
-    assert [e.get("item") for e in events] == ["chocolate", None]
+    events = s.feed(b"")                                   # the pause
+    assert [e.get("item") for e in events] == ["chocolate", None]   # not milk
     assert events[1] == {"kind": "say", "message": "Added chips and chocolate."}
     assert lst.names() == ["chips", "chocolate"]
     events, summary = s.finish()
@@ -338,13 +359,14 @@ def test_items_are_added_while_the_shopper_is_still_talking(va):
 
 
 def _said(events):
+    """The sentence the page speaks at a pause, or None."""
     return next((e["message"] for e in events if e["kind"] == "say"), None)
 
 
 def test_live_session_speaks_at_each_pause_and_reads_the_list_at_the_end(va):
     a, lst, s = _session(va, [
         ("final", "add milk"),
-        ("final", "[unk]"),
+        ("final", "[unk]"),                    # background noise: ignored, nothing said
         ("final", "add three water"),
         ("final", "remove milk"),
         ("final", "remove sugar"),
@@ -365,7 +387,7 @@ def test_live_session_speaks_at_each_pause_and_reads_the_list_at_the_end(va):
 def test_live_quantity_waits_for_its_item(va):
     a, lst, s = _session(va, [
         ("partial", "add three"),
-        ("partial", "add three water"),
+        ("partial", "add three water"),        # might still be "three water ..." : wait
         ("partial", "add three water and"),
         ("final", "add three water and two chips"),
     ])
@@ -382,7 +404,7 @@ def test_live_clear_still_needs_yes_and_undo_takes_back_one_command(va):
         ("final", "add tea and jam"),
         ("final", "undo"),
         ("final", "clear the list"),
-        ("final", "add rice"),
+        ("final", "add rice"),                 # a new command cancels the question
         ("final", "yes"),
         ("final", "clear the list"),
         ("final", "yes"),
@@ -459,7 +481,7 @@ def test_real_streaming_adds_the_first_item_before_the_sentence_ends(va, tmp_pat
     with wave.open(str(wav), "rb") as w:
         rate, pcm = w.getframerate(), w.readframes(w.getnframes())
     s = a.session(a.open_session(rate))
-    piece = rate // 4 * 2
+    piece = rate // 4 * 2                     # a quarter second of 16-bit audio
     seen_at = {}
     for i in range(0, len(pcm), piece):
         for ev in s.feed(pcm[i:i + piece]):
@@ -467,17 +489,20 @@ def test_real_streaming_adds_the_first_item_before_the_sentence_ends(va, tmp_pat
                 seen_at[ev["item"]] = i / len(pcm)
     s.finish()
     assert lst.names() == ["chips", "milk", "coca_cola_can"]
-    assert seen_at["chips"] < 0.6 and seen_at["milk"] < 0.9
+    assert seen_at["chips"] < 0.6 and seen_at["milk"] < 0.9   # well before the end
+
+
+# --------------------------------------------------------------------------- new items by voice
 
 
 @pytest.mark.parametrize("text, items, new", [
     ("add kombucha", [], [("kombucha", 1)]),
     ("add two bottles of kombucha", [], [("kombucha", 2)]),
     ("add blue gatorade please", [], [("blue gatorade", 1)]),
-    ("add almond milk", [], [("almond milk", 1)]),
+    ("add almond milk", [], [("almond milk", 1)]),          # one new name, not milk
     ("add chips and kombucha", ["chips"], [("kombucha", 1)]),
     ("add kombucha and 3 tofu", [], [("kombucha", 1), ("tofu", 3)]),
-    ("add whole milk", ["milk"], []),
+    ("add whole milk", ["milk"], []),                        # an alias is not new
 ])
 def test_parse_finds_new_item_names(text, items, new):
     cmd = parse(text, PHRASES)
@@ -486,6 +511,7 @@ def test_parse_finds_new_item_names(text, items, new):
 
 @pytest.fixture
 def real(tmp_path):
+    """An assistant on a real catalog and shopping list, so new items can be created."""
     from slr.server.session import ShoppingList
 
     cat = load_catalog(ROOT / "config/catalog.yaml", tmp_path / "catalog_user.yaml")
@@ -510,12 +536,13 @@ def test_a_new_item_is_created_only_after_a_yes(real):
     a.handle("add 2 kombucha")
     assert a.handle("yes") == (True, "Added 2 kombucha as a new item. 2 items on your list.")
     assert [it.name for it in lst.items] == ["kombucha", "kombucha"]
-    assert cat.resolve("kombucha").preset is False
+    assert cat.resolve("kombucha").preset is False      # saved to the user catalog
+    # From now on it is a known item: no question, and its words are listened for.
     assert a.handle("add kombucha")[1] == "Added kombucha. 3 items on your list."
     assert "kombucha" in a.vocabulary()
     a.handle("undo")
     a.handle("undo")
-    assert lst.items == []
+    assert lst.items == []                              # undo takes back the whole 2
 
 
 def test_typos_are_not_offered_as_new_items(real):
@@ -535,7 +562,7 @@ def test_live_unknown_word_uses_dictation_and_asks(real):
     assert [e["item"] for e in s.feed(b"")] == ["chips"]
     assert s.feed(b"") == []
     events = s.feed(b"")
-    assert [e.get("item") for e in events] == [None]
+    assert [e.get("item") for e in events] == [None]      # chips is not added twice
     assert events[0]["message"] == ("Added chips. I don't have kombucha yet. "
                                     "Add it as a new item? Say yes or no.")
     assert _said(s.feed(b"")) == "Added kombucha as a new item. 2 items on your list."
@@ -546,7 +573,7 @@ def test_live_unknown_word_uses_dictation_and_asks(real):
 def test_live_unknown_word_holds_items_until_the_pause(real):
     a, lst, _ = real
     s = _listen(a, [
-        ("partial", "add [unk] milk and"),
+        ("partial", "add [unk] milk and"),                # might be "almond milk"
         ("final", "add [unk] milk", "add almond milk"),
     ])
     assert s.feed(b"") == [] and lst.items == []
@@ -555,17 +582,18 @@ def test_live_unknown_word_holds_items_until_the_pause(real):
 
 
 def test_whisper_corrects_a_confident_mishearing(real):
+    """Vosk heard "almonds milk" (both known) and added them; Whisper heard "almond milk"."""
     a, lst, _ = real
     s = _listen(a, [
         ("partial", "add almonds milk and"),
         ("final", "add almonds milk", "Add almond milk."),
     ])
-    assert [e["item"] for e in s.feed(b"")] == ["nuts", "milk"]
+    assert [e["item"] for e in s.feed(b"")] == ["nuts", "milk"]  # streamed right away
     events = s.feed(b"")
     assert [(e.get("action"), e.get("item")) for e in events] == [
         ("remove", "nuts"), ("remove", "milk"), (None, None)]
     assert events[-1]["message"] == "I don't have almond milk yet. Add it as a new item? Say yes or no."
-    assert lst.items == [] and a.history == []
+    assert lst.items == [] and a.history == []                   # nothing left behind
 
 
 def test_whisper_does_not_override_known_items_it_agrees_with(real):
@@ -575,7 +603,7 @@ def test_whisper_does_not_override_known_items_it_agrees_with(real):
     assert a.checker.calls == 1
     s = _listen(a, [("final", "what's on my list", "What's on my list?")])
     s.feed(b"")
-    assert a.checker.calls == 0
+    assert a.checker.calls == 0           # questions do not need a second opinion
 
 
 def test_fix_dictation_reads_a_leading_at_as_add():
@@ -592,6 +620,7 @@ def test_without_whisper_unknown_words_are_explained(real):
 
 @pytest.mark.skipif(not MODEL.exists(), reason="Vosk model not downloaded")
 def test_real_speech_adds_a_brand_new_item(real, tmp_path):
+    """Piper says 'Add kombucha.' then 'Yes.'; Whisper names the new item."""
     piper = pytest.importorskip("piper")
     voice_file = ROOT / "models/voices/en_US-lessac-medium.onnx"
     if not voice_file.exists():
@@ -612,7 +641,7 @@ def test_real_speech_adds_a_brand_new_item(real, tmp_path):
         with wave.open(str(wav), "rb") as w:
             rate, pcm = w.getframerate(), w.readframes(w.getnframes())
         s = s or a.session(a.open_session(rate))
-        pcm += b"\0\0" * rate
+        pcm += b"\0\0" * rate          # a second of silence ends the sentence
         piece = rate // 4 * 2
         for i in range(0, len(pcm), piece):
             said += [e["message"] for e in s.feed(pcm[i:i + piece]) if e["kind"] == "say"]

@@ -1,3 +1,4 @@
+
 import threading
 
 import numpy as np
@@ -6,7 +7,8 @@ from slr.device.camera import OpenCVCamera
 
 
 def test_wait_frame_times_out_instead_of_returning_stale():
-    cam = object.__new__(OpenCVCamera)
+    """No new frame -> None, even when an older frame is still in memory."""
+    cam = object.__new__(OpenCVCamera)          # skip __init__: no webcam needed
     cam._cond = threading.Condition()
     cam._latest = np.zeros((2, 2, 3), dtype=np.uint8)
     cam._seq = 1

@@ -1,3 +1,12 @@
+// Shopping list editor: progressive enhancement for slr/server/list_web.py.
+//
+// Without this script every button is a normal form post and the page reloads. With it:
+// - forms marked data-ajax are sent in the background and the page is patched in place,
+//   keeping keyboard focus on the same control;
+// - the list is polled once a second so changes from the bodycam appear on their own;
+// - voice commands: the "Speak a command" button streams the microphone to the laptop
+//   (speech recognition runs there, offline); items are added while the shopper talks, and
+//   a summary is spoken when listening stops ("Added chips and milk. 3 items on your list.").
 (function () {
   "use strict";
 
@@ -6,15 +15,19 @@
   var version = items.dataset.version;
   var busy = false;
 
+  // Drop ?msg= from the address so a reload does not show the old message again.
   if (location.search) history.replaceState(null, "", location.pathname);
 
   function say(message) {
+    // Clear first so a repeated identical message is announced again by screen readers.
     status.textContent = "";
     setTimeout(function () { status.textContent = message; }, 50);
   }
 
   function restoreFocus(key, wasInList) {
     if (!key) return;
+    // Try the same control, then a neighbour: "Make current" disappears once its row is
+    // current, and a removed row takes its buttons with it.
     var m = /^(current|remove)-(\d+)$/.exec(key);
     var candidates = [key];
     if (m) candidates.push("remove-" + m[2], "current-" + m[2], "remove-" + (m[2] - 1));
@@ -58,12 +71,12 @@
     }).then(function (reply) {
       apply(reply.state, true);
       say(reply.message);
-      if (form.hasAttribute("data-say")) {
+      if (form.hasAttribute("data-say")) {   // a typed voice command
         speak(reply.message);
         form.reset();
       }
     }).catch(function () {
-      form.submit();
+      form.submit();  // server unreachable: fall back to an ordinary form post
     });
   });
 
@@ -73,50 +86,70 @@
     fetch("/list/state.json", { cache: "no-store" })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (state) {
+        // Not while listening: a screen reader saying "list" could be heard as a command.
         if (state && apply(state) && !rec) say("Shopping list updated.");
       })
-      .catch(function () { })
+      .catch(function () { /* server restarting: try again next tick */ })
       .then(function () { busy = false; });
   }
   setInterval(refresh, 1000);
   document.addEventListener("visibilitychange", function () { if (!document.hidden) refresh(); });
 
+  // ------------------------------------------------------------------ voice commands
+  //
+  // Live listening: press once and talk. The microphone goes to the laptop in quarter-second
+  // pieces, and each item goes on the list as soon as the laptop is sure of it. At each pause
+  // the page says what changed ("Added 3 water."). When listening stops, the whole list is
+  // read back. Press again, Alt+V or Escape to stop; it also stops by itself after a few
+  // seconds of quiet.
+  //
+  // The page must never hear itself: "Added chips" spoken into an open microphone would add
+  // chips again. So while the page talks or beeps, silence is sent instead of the microphone,
+  // and the screen-reader live region is only updated once listening has stopped.
+
   var talk = document.getElementById("talk");
   var speakBox = document.getElementById("speak-replies");
   var heardLine = document.getElementById("heard");
-  var TARGET_RATE = 16000;
-  var SEND_MS = 250;
-  var QUIET_STOP_MS = 5000;
-  var START_WAIT_MS = 8000;
-  var MAX_MS = 120000;
-  var audio = null;
-  var rec = null;
-  var muteUntil = 0;
+  var TARGET_RATE = 16000;     // what the laptop's speech model expects
+  var SEND_MS = 250;           // how often a piece of audio is sent
+  var QUIET_STOP_MS = 5000;    // stop after this much quiet once the shopper has spoken
+  var START_WAIT_MS = 8000;    // ... or this long if they never say anything
+  var MAX_MS = 120000;         // hard limit for one press
+  var audio = null;            // one AudioContext, created on the first press
+  var rec = null;              // the listening session in progress, or null
+  var muteUntil = 0;           // send silence until this time (performance.now())
 
   ["voice", "voice-hint", "speak-option"].forEach(function (id) {
     document.getElementById(id).hidden = false;
   });
 
+  // Remember the "read replies aloud" choice in this browser (storage may be blocked).
   try {
     if (localStorage.getItem("speakReplies") === "0") speakBox.checked = false;
-  } catch (e) { }
+  } catch (e) { /* private window: keep the default */ }
   speakBox.addEventListener("change", function () {
     try { localStorage.setItem("speakReplies", speakBox.checked ? "1" : "0"); } catch (e) { }
   });
 
   function pickVoice() {
+    // Prefer a voice installed on this computer: online voices fail without internet.
     var voices = window.speechSynthesis ? speechSynthesis.getVoices() : [];
     var english = voices.filter(function (v) { return /^en/i.test(v.lang) && v.localService; });
     return english[0] || voices.filter(function (v) { return v.localService; })[0] || null;
   }
 
+  // Speak with the browser's own voice. ``always`` ignores the checkbox: while listening the
+  // page must talk itself, because a screen reader cannot be kept out of the microphone.
   function speak(message, always, rate) {
     if (!message || !window.speechSynthesis || (!always && !speakBox.checked)) return;
     speechSynthesis.cancel();
     var u = new SpeechSynthesisUtterance(message);
     var v = pickVoice();
     if (v) u.voice = v;
-    if (rate) u.rate = rate;
+    if (rate) u.rate = rate;   // live confirmations a little faster, to keep the mic open
+    // Mute the microphone for about as long as the sentence takes (some browsers never report
+    // the end of speech, which must not leave the microphone muted for good), and stop
+    // muting shortly after the voice really finishes.
     var now = performance.now();
     var estimate = now + 600 + message.length * 75 / (rate || 1);
     muteUntil = Math.max(muteUntil, estimate);
@@ -194,16 +227,17 @@
       r.session = answer.session;
       r.stream = stream;
       r.source = audio.createMediaStreamSource(stream);
+      // ScriptProcessor is old but needs no extra file and works in every browser.
       r.node = audio.createScriptProcessor(2048, 1, 1);
       r.rate = audio.sampleRate;
       r.startedAt = r.lastVoice = performance.now();
-      r.noise = [];
-      r.loud = 0;
+      r.noise = [];      // loudness of the first few blocks = background noise
+      r.loud = 0;        // blocks in a row above the speech threshold
       r.spoke = false;
       r.node.onaudioprocess = function (event) { onAudio(r, event); };
-      tone(880, 120);
+      tone(880, 120);    // "talk now"; the microphone is muted while it plays
       r.source.connect(r.node);
-      r.node.connect(audio.destination);
+      r.node.connect(audio.destination);   // outputs silence; needed for the callback
       r.timer = setInterval(function () { pump(r); }, SEND_MS);
       setListening(true);
     }).catch(function () {
@@ -218,6 +252,7 @@
     var data = event.inputBuffer.getChannelData(0);
     var now = performance.now();
     if (muted()) {
+      // Our own voice or a tick: send silence of the same length and do not count it.
       r.chunks.push(new Float32Array(data.length));
       r.lastVoice = now;
       return;
@@ -227,6 +262,7 @@
     for (var i = 0; i < data.length; i++) sum += data[i] * data[i];
     var rms = Math.sqrt(sum / data.length);
     if (r.noise.length < 4) { r.noise.push(rms); return; }
+    // The quietest early block, in case the shopper started talking right after the beep.
     var threshold = Math.min(0.06, Math.max(0.012, Math.min.apply(null, r.noise) * 2.5));
     if (rms > threshold) {
       r.loud += 1;
@@ -240,6 +276,7 @@
   }
 
   function toPcm16(chunks, rate) {
+    // Join the blocks, resample to 16000 per second (linear interpolation), make 16-bit ints.
     var total = 0;
     chunks.forEach(function (c) { total += c.length; });
     var all = new Float32Array(total);
@@ -259,6 +296,7 @@
     return out;
   }
 
+  // Send what was recorded since the last piece. One piece at a time, so they stay in order.
   function pump(r) {
     if (r.inflight || !r.chunks.length) return Promise.resolve();
     var pcm = toPcm16(r.chunks.splice(0), r.rate);
@@ -275,6 +313,9 @@
     });
   }
 
+  // Act on events from the laptop. Item events show on screen at once; "say" events come
+  // when the shopper pauses ("Added 3 water.") and are spoken then, while listening.
+  // Returns the sentences that were not spoken (used for the read-back at the end).
   function handle(answer, live) {
     if (answer.state) apply(answer.state, true);
     var unspoken = [];
@@ -305,6 +346,7 @@
   }
 
   function finish(r) {
+    // Wait for the piece on its way, send the rest, then ask for the summary.
     if (r.inflight) { r.whenIdle = function () { finish(r); }; return; }
     pump(r).then(function () {
       return post("/list/voice/end?session=" + r.session);
@@ -332,6 +374,6 @@
       stop();
     }
   });
-  if (window.speechSynthesis) speechSynthesis.getVoices();
+  if (window.speechSynthesis) speechSynthesis.getVoices();   // start loading the voice list
   if (!location.hash) talk.focus();
 })();

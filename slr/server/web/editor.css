@@ -1,3 +1,5 @@
+/* Shopping list editor (slr/server/list_web.py). Large, high-contrast text; plain controls. */
+
 body {
   font-family: system-ui, sans-serif;
   font-size: 1.15rem;
@@ -11,6 +13,7 @@ body {
 
 button, input { font-size: 1rem; padding: .3rem .6rem; }
 
+/* A thick visible focus ring so keyboard users can see where they are. */
 :focus { outline: 3px solid #1a5fb4; outline-offset: 2px; }
 
 .inline { display: inline; }
@@ -19,10 +22,11 @@ h2 { margin: .8rem 0 .3rem; }
 p { margin: .4rem 0; }
 #status { font-weight: bold; min-height: 1.5em; margin: 0; }
 #voice { margin: .2rem 0; }
-
+/* The hint and the checkbox share one line under the button. */
 #voice-hint, #speak-option { display: inline-block; margin: .2rem 1.5rem .2rem 0; }
 #list-heading:focus { outline: none; }
 
+/* The list as a plain table: one row per item. */
 .rows { border-collapse: collapse; width: 100%; }
 .rows th, .rows td { text-align: left; padding: .3rem .6rem; border-bottom: 1px solid #ccc; }
 .rows td, .rows button { white-space: nowrap; }
@@ -34,14 +38,16 @@ p { margin: .4rem 0; }
 .rows tr.found .name, .rows tr.found .state { color: #555; }
 .rows tr.found .name { text-decoration: line-through; }
 .rows .tag { font-weight: bold; color: #1a5fb4; }
-
+/* Text for screen readers only (the headings of the two button columns). */
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .whole { margin: .6rem 0; }
 
+/* The list and the add box sit side by side; on a narrow screen they stack. */
 .columns { display: flex; flex-wrap: wrap; gap: 0 2.5rem; align-items: flex-start; }
 .columns > section { flex: 1 1 16rem; min-width: 0; }
 .columns > section:first-child { flex: 2 1 28rem; }
 
+/* The voice button: compact but still an easy target, with a clear "listening" state. */
 .talk {
   font-size: 1.1rem;
   font-weight: bold;

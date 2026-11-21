@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 import argparse
@@ -20,6 +21,11 @@ from slr.common.config import (
 
 
 def _setup_logging(verbose: bool) -> None:
+    """Configure the log format once for the whole program.
+
+    ``verbose`` (the -v flag) shows DEBUG messages too. A few chatty third-party libraries are
+    turned down to WARNING so they do not flood the terminal.
+    """
     logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO,
                         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s", datefmt="%H:%M:%S")
     for noisy in ("websockets", "asyncio", "urllib3", "PIL", "matplotlib"):
@@ -27,28 +33,38 @@ def _setup_logging(verbose: bool) -> None:
 
 
 def _run(coro) -> None:
+    """Run an async function to completion, and treat Ctrl+C as a normal, quiet exit."""
     try:
         asyncio.run(coro)
     except KeyboardInterrupt:
         print("\nstopped")
 
 
+# --------------------------------------------------------------------------- commands
+# One function per sub-command. argparse calls the right one via ``args.func`` (see main()).
+
+
 def cmd_sim(args) -> None:
+    """``slr sim``: run server + simulated device on this laptop (webcam, keyboard, speakers)."""
     from slr.sim import run_sim
 
+    # Load all three config files; sim=True applies the ``sim:`` overrides from device.yaml.
     scfg = load_server_config(args.config_dir)
     dcfg = load_device_config(args.config_dir, sim=True)
     ccfg = load_controls_config(args.config_dir)
+    # Command-line flags override the config.
     if args.camera is not None:
         dcfg.camera.backend, dcfg.camera.index = "opencv", args.camera
     if args.file:
         dcfg.camera.backend, dcfg.camera.file = "file", args.file
     if args.no_audio:
         dcfg.audio.backend = "null"
+    # debug_view=None means "whatever the config says"; --no-debug forces it off.
     _run(run_sim(scfg, dcfg, ccfg, debug_view=False if args.no_debug else None))
 
 
 def cmd_server(args) -> None:
+    """``slr server``: run the laptop server and wait for the real device to connect."""
     from slr.server.main import run_server
 
     cfg = load_server_config(args.config_dir)
@@ -56,6 +72,7 @@ def cmd_server(args) -> None:
 
 
 def cmd_device(args) -> None:
+    """``slr device [run|calibrate-volume|test-controls|test-camera|test-adc]``: run a device tool."""
     dcfg = load_device_config(args.config_dir, sim=args.sim)
     ccfg = load_controls_config(args.config_dir)
     if args.action == "run":
@@ -73,15 +90,24 @@ def cmd_device(args) -> None:
 
 
 def cmd_list(args) -> None:
+    """``slr list show|add|remove|clear|reset|classes|web``: view and edit the shopping list.
+
+    The list is a small YAML file (data/shopping_list.yaml) shared with the running server,
+    which notices the change and reloads it.
+    """
     from slr.server.session import ListError, ShoppingList
 
     cfg = load_server_config(args.config_dir)
+    # The catalog knows preset prompts and any items the user added before.
     catalog = load_catalog(cfg.path(cfg.model.catalog_file), cfg.path(cfg.paths.user_catalog))
     lst = ShoppingList(cfg.path(cfg.paths.shopping_list), catalog)
     if args.list_cmd == "web":
+        # Only the web page: no camera, no models, starts in about a second.
         from slr.server.list_web import serve_list_only
         serve_list_only(lst, catalog, args.host, args.port or cfg.network.http_port, cfg)
         return
+    # ``slr list add tomato sauce`` arrives as two words; join them back into one name.
+    # getattr(..., None) is used because "show"/"clear" have no ``item`` argument at all.
     name = " ".join(args.item) if getattr(args, "item", None) else ""
     try:
         if args.list_cmd == "add":
@@ -121,8 +147,10 @@ def cmd_list(args) -> None:
                 print("  Add your own with the web page's item prompts editor.")
             return
     except ListError as e:
+        # e.g. an item name the model does not know. Print to stderr and exit with code 2.
         print(f"error: {e}", file=sys.stderr)
         sys.exit(2)
+    # Every command except "classes" ends by showing the current list ("show" does only this).
     print(lst.describe())
 
 
@@ -171,6 +199,11 @@ def cmd_voice(args) -> None:
 
 
 def cmd_replay(args) -> None:
+    """``slr replay <video> --script s.yaml``: re-run a recording and print the cue timeline.
+
+    Useful for regression testing: the same video and button script should always produce
+    the same spoken cues. ``--detections`` swaps the real model for pre-recorded boxes.
+    """
     from slr.server.detector import ScriptedDetector, load_detector
     from slr.server.replay import format_timeline, load_script, run_replay
 
@@ -182,11 +215,17 @@ def cmd_replay(args) -> None:
     timeline = run_replay(cfg, args.source, script, detector)
     print(format_timeline(timeline))
     if args.out:
+        # indent=1 makes the JSON file readable by humans.
         Path(args.out).write_text(json.dumps(timeline, indent=1))
         print(f"\ntimeline written to {args.out}")
 
 
 def cmd_bench(args) -> None:
+    """``slr bench``: measure latency, FPS and UDP loss (see bench.py for details).
+
+    With ``--log`` it just analyzes an existing session log. Otherwise it runs a live loopback
+    test at each resolution in ``--resolutions`` using the webcam, a sample image, or a file.
+    """
     from slr.bench import analyze_log, bench_once, format_report, parse_resolutions
 
     if args.log:
@@ -200,6 +239,8 @@ def cmd_bench(args) -> None:
 
     source = args.source
     if source == "webcam":
+        # Quick probe: try to open the webcam at a tiny size and close it again. If that fails
+        # (no camera on this machine), fall back to a bundled sample picture.
         try:
             OpenCVCamera(dcfg.camera.index, 320, 240).close()
         except CameraError:
@@ -207,6 +248,7 @@ def cmd_bench(args) -> None:
             print(f"no webcam; benchmarking with {source}")
     elif source == "sample":
         source = _sample_image()
+    # Load the neural network once and reuse it for every resolution.
     detector = load_detector(scfg)
     rows = []
     for w, h in parse_resolutions(args.resolutions):
@@ -217,6 +259,7 @@ def cmd_bench(args) -> None:
     report = format_report(rows)
     print("\n" + report)
     if args.out:
+        # Create the folder if needed, then write a small Markdown report with a header line.
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(f"# slr bench {time.strftime('%Y-%m-%d %H:%M')}\n\n"
                                   f"source: {source}, target: {args.target}, "
@@ -226,6 +269,7 @@ def cmd_bench(args) -> None:
 
 
 def _sample_image() -> str:
+    """Find a picture to benchmark with when there is no webcam: the bus.jpg shipped with ultralytics."""
     try:
         import ultralytics
 
@@ -252,10 +296,13 @@ def cmd_clips(args) -> None:
     if args.clips_cmd == "download-voice":
         print(f"voice saved to {download_voice(cfg)}")
         return
+    # Pick the first TTS engine from the config that actually works on this machine.
     tts = make_tts(cfg.tts, cfg)
     print(f"TTS engine: {tts.name}")
     classes = load_catalog(cfg.path(cfg.model.catalog_file),
                            cfg.path(cfg.paths.user_catalog)).spoken_map()
+    # The catalog is every sentence the product can say, from config/phrases.yaml, with item
+    # names filled in. The voice tag keeps clips from different voices apart.
     catalog = PhraseCatalog.load(cfg.root / "config" / "phrases.yaml", classes, voice_tag(cfg.tts, tts))
     if args.clips_cmd == "build-system":
         out = cfg.root / "device_assets" / "system_clips"
@@ -264,8 +311,13 @@ def cmd_clips(args) -> None:
         return
     store = ClipStore(cfg.path(cfg.paths.clips_dir), tts)
     lst = ShoppingList(cfg.path(cfg.paths.shopping_list), classes)
+    # Render whatever is not cached yet; returns how many new clips were made.
     n = store.prerender(catalog, catalog.prerender_set(lst.items, all_classes=True))
     print(f"rendered {n} new clips; {len(store.manifest())} clips in {store.dir}")
+
+
+# --------------------------------------------------------------------------- hardware tools
+# These three only make sense on the Raspberry Pi with the real hardware attached.
 
 
 def calibrate_volume(dcfg, config_dir: Path) -> None:
@@ -279,13 +331,18 @@ def calibrate_volume(dcfg, config_dir: Path) -> None:
         raise SystemExit(f"cannot read the MCP3002: {e}")
     points = {}
     for key, label in (("raw_min", "MINIMUM"), ("raw_mid", "the MIDDLE"), ("raw_max", "MAXIMUM")):
+        # input() pauses until the user presses Enter.
         input(f"Turn the volume dial to {label} and press Enter...")
         samples = []
         for _ in range(40):
             samples.append(reader.read())
             time.sleep(0.025)
         points[key] = int(statistics.median(samples))
+        # "spread" = max - min of the samples; a big spread hints at a noisy or loose wire.
         print(f"  {key} = {points[key]} (spread {max(samples) - min(samples)} counts)")
+    # Reject a point that sits on one ADC rail while the other end does not (a wiper that opened
+    # at that end), and reject readings that do not climb or fall steadily. Never overwrite a
+    # good calibration with a clearly broken one.
     try:
         check_calibration_points(points)
     except ValueError as e:
@@ -293,6 +350,8 @@ def calibrate_volume(dcfg, config_dir: Path) -> None:
     path = config_dir / "device.yaml"
     text = path.read_text(encoding="utf-8")
     for key, val in points.items():
+        # Find the line "    raw_min: 464" and replace only the number. re.M makes ^ match the
+        # start of each line; count=1 replaces the first match; n tells us how many matched.
         text, n = re.subn(rf"(^\s*{key}:\s*)[-\d.]+", rf"\g<1>{val}", text, count=1, flags=re.M)
         if n != 1:
             raise SystemExit(f"could not find {key} in {path}")
@@ -301,6 +360,11 @@ def calibrate_volume(dcfg, config_dir: Path) -> None:
 
 
 def test_camera(dcfg) -> None:
+    """Open the configured camera, grab one fresh frame and save it as a JPEG.
+
+    This is the quickest way to check a USB webcam on the headless Pi: it prints the picture
+    size and writes ``data/camera_test.jpg`` so you can copy it to the laptop and look at it.
+    """
     from slr.device.camera import CameraError, make_jpeg_encoder, open_camera
 
     try:
@@ -325,6 +389,12 @@ def test_camera(dcfg) -> None:
 
 
 def test_adc(dcfg) -> None:
+    """Read the MCP3002 volume dial and show the raw SPI bytes, count and voltage.
+
+    This needs only SPI, not GPIO or the camera, so it is the quickest way to check the dial
+    divider and wiring. Turn the knob through its full range; the min/max values show whether
+    the input is actually moving. Stop with Ctrl+C.
+    """
     from slr.device.volume_dial import Mcp3002Reader
 
     try:
@@ -352,12 +422,15 @@ def test_controls(dcfg, ccfg) -> None:
     from slr.device.controls import GpioControls
     from slr.device.volume_dial import Mcp3002Reader, VolumeCurve, VolumeFilter
 
+    # The controls object reports events by calling a function we give it. ``events.append``
+    # is that function here, so events simply pile up in this list until we print them.
     events: list[str] = []
     try:
         ctl = GpioControls(ccfg, events.append, volume_buttons=False)
     except Exception as e:
         raise SystemExit(f"GPIO unavailable (run this on the Pi): {e}")
     ctl.start()
+    # The dial is optional: if the ADC chip cannot be read, show everything else anyway.
     try:
         reader = Mcp3002Reader(dcfg.volume.adc)
         filt = VolumeFilter(VolumeCurve(dcfg.volume.calibration), dcfg.volume)
@@ -372,6 +445,7 @@ def test_controls(dcfg, ccfg) -> None:
             line = f"{buttons} | switch a={r['a']} b={r['b']} -> {r['position'] or 'INVALID'}"
             if reader is not None:
                 raw = reader.read()
+                # Feed the raw count through the same smoothing/levels logic the device uses.
                 filt.add_sample(raw, time.monotonic())
                 volts = raw / 1023.0 * 3.3
                 line += (f" | dial raw={raw} rx={reader.rx_text()} V={volts:.3f} "
@@ -379,6 +453,8 @@ def test_controls(dcfg, ccfg) -> None:
             if events:
                 line += " | events: " + ", ".join(events)
                 events.clear()
+            # "\r" moves the cursor back to the start of the line so the same line is
+            # overwritten each time; ljust pads it so leftovers from a longer line are erased.
             print("\r" + line.ljust(180), end="", flush=True)
             time.sleep(0.05)
     except KeyboardInterrupt:
@@ -389,12 +465,23 @@ def test_controls(dcfg, ccfg) -> None:
             reader.close()
 
 
+# --------------------------------------------------------------------------- parser
+
+
 def build_parser() -> argparse.ArgumentParser:
+    """Describe every ``slr`` command and option. Returns the argparse parser.
+
+    Each ``sub.add_parser(...)`` is one sub-command; ``set_defaults(func=...)`` attaches the
+    function that carries it out. Run ``slr --help`` or ``slr <command> --help`` to see the
+    result of this description.
+    """
     ap = argparse.ArgumentParser(prog="slr", description="SLR SLR: Single Lens Reflex Sightless Label Reader")
+    # Options that apply to every command go on the top-level parser.
     ap.add_argument("--config-dir", type=Path, default=None, help="config directory (default ./config)")
     ap.add_argument("-v", "--verbose", action="store_true")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    # slr sim
     s = sub.add_parser("sim", help="server + simulated device on this laptop (webcam, keyboard, speakers)")
     s.add_argument("--camera", type=int, default=None, help="webcam index")
     s.add_argument("--file", help="use a video / image / folder instead of the webcam")
@@ -402,16 +489,19 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-audio", action="store_true", help="no sound (logs only)")
     s.set_defaults(func=cmd_sim)
 
+    # slr server
     s = sub.add_parser("server", help="run the laptop server for the real device")
     s.add_argument("--no-debug", action="store_true")
     s.set_defaults(func=cmd_server)
 
+    # slr device [action]   (nargs="?" = the action is optional and defaults to "run")
     s = sub.add_parser("device", help="run the device, or device tools")
     s.add_argument("action", nargs="?", default="run",
                    choices=["run", "calibrate-volume", "test-controls", "test-camera", "test-adc"])
     s.add_argument("--sim", action="store_true", help="use the sim overrides from device.yaml")
     s.set_defaults(func=cmd_device)
 
+    # slr list <sub-command>   (nargs="+" = one or more words, so "tomato sauce" works)
     s = sub.add_parser("list", help="view and edit the shopping list")
     lsub = s.add_subparsers(dest="list_cmd", required=True)
     lsub.add_parser("show")
@@ -426,6 +516,7 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to open it from a phone")
     s.set_defaults(func=cmd_list)
 
+    # slr bench
     s = sub.add_parser("bench", help="measure latency, FPS and frame loss")
     s.add_argument("--duration", type=float, default=10.0, help="seconds per resolution")
     s.add_argument("--resolutions", default="640x480,416x312,320x240")
@@ -436,6 +527,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", help="write a markdown report here")
     s.set_defaults(func=cmd_bench)
 
+    # slr replay <source> --script <yaml>
     s = sub.add_parser("replay", help="replay a recording with a scripted control sequence")
     s.add_argument("source", help="video file or folder of frames")
     s.add_argument("--script", required=True, help="YAML control script")
@@ -444,6 +536,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", help="write the timeline as JSON")
     s.set_defaults(func=cmd_replay)
 
+    # slr clips <sub-command>
     s = sub.add_parser("clips", help="render speech clips")
     csub = s.add_subparsers(dest="clips_cmd", required=True)
     csub.add_parser("build", help="pre-render every phrase for every class")
@@ -451,6 +544,7 @@ def build_parser() -> argparse.ArgumentParser:
     csub.add_parser("download-voice", help="download the Piper voice (one time, needs internet)")
     s.set_defaults(func=cmd_clips)
 
+    # slr voice <sub-command>
     s = sub.add_parser("voice", help="voice commands for the list page")
     vsub = s.add_subparsers(dest="voice_cmd", required=True)
     vsub.add_parser("download-model",
@@ -462,14 +556,22 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> None:
+    """Program entry point: parse the command line, set up logging, run the chosen command.
+
+    ``argv`` lets tests pass a list of arguments; None means "use what was typed in the
+    terminal". Config problems are printed as one friendly line and exit with code 2.
+    """
     args = build_parser().parse_args(argv)
     _setup_logging(args.verbose)
     try:
+        # args.func is whichever cmd_* function the chosen sub-command registered.
         args.func(args)
     except ConfigError as e:
         print(f"config error: {e}", file=sys.stderr)
         sys.exit(2)
 
 
+# This is true only when the file is run directly (python slr/cli.py), not when it is imported
+# by __main__.py or the ``slr`` command; in those cases they call main() themselves.
 if __name__ == "__main__":
     main()

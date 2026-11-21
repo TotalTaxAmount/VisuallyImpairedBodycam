@@ -1,3 +1,32 @@
+# The item catalog: what can go on the shopping list, and the CLIP prompts that find it.
+#
+# What this file is for
+#   YOLO-World proposes boxes around product-shaped things. CLIP then compares each crop
+#   with the prompts below and the detector keeps the item that matches best. Better prompts
+#   mean better detection: name the container, the colour and any distinctive feature. A
+#   prompt should describe what the camera sees, not what the nutrition label says.
+#
+# Who reads it
+#   The laptop server, the `slr list` commands and the web editor, via
+#   slr/common/catalog.py. config/server.yaml points here with `model.catalog_file`.
+#
+# What is hardcoded and what is not
+#   This file is a MENU of preset items, not the set of things the detector can ever name.
+#   At runtime the detector only scores the items that are actually on the shopping list.
+#   Type a new item on the web page or `slr list add "blue Gatorade"` and it is added to
+#   data/catalog_user.yaml with a generated prompt, without touching this file.
+#
+# How to edit safely
+#   Keep the two-space indentation. Each item can have:
+#     spoken:  what the voice says (defaults to the id with spaces)
+#     prompts: one or more sentences for CLIP (averaged; 2-4 short ones is plenty)
+#     aliases: other ways to type the item (optional)
+#     min_score: optional per-item cosine floor (defaults to model.fast_item_min_score)
+#     non_item: true for a detector class that is not a grocery item
+#   Items the user adds (and any prompt edit) live in data/catalog_user.yaml, not here.
+#   Lines starting with # are comments. Order matters only for dataset class indices:
+#   the GrocerEye labels use the order below, so add new items at the END.
+
 items:
   beans:
     spoken: beans
@@ -155,9 +184,16 @@ items:
       - "a package of cookies"
       - "a box of cookies"
       - "a bag of biscuits"
+  # Not a grocery item: the shopper's own hand, supplied by the EgoHands detector. It is kept
+  # here so every class the detector can report has a spoken name, but the shopping list never
+  # offers it (`guidance.non_item_classes: [hand]`).
   hand:
     spoken: hand
     non_item: true
+  # Demo-shelf brands (2026-11-12). Added after hand so the GrocerEye indices above do not move.
+  # Prompts checked on the team's snack photos with training/calibrate_items.py (see
+  # DECISIONS.md): every brand reaches 0.90 precision on its own, and any two of them are told
+  # apart 99% of the time. The generic items above stay for other brands.
   lays:
     spoken: Lay's chips
     prompts:

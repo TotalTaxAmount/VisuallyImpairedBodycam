@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 import difflib
@@ -21,31 +22,39 @@ from slr.common.types import FOUND
 
 log = logging.getLogger(__name__)
 
-UNK = "[unk]"
+UNK = "[unk]"   # what Vosk outputs for a sound that is not one of its grammar words
 
+# Command words. A sentence may mix them with item names in any order ("chips, add").
 ADD_WORDS = {"add", "put", "buy", "get", "need", "want", "grab", "pick", "include"}
 REMOVE_WORDS = {"remove", "delete", "drop", "take", "erase", "cross", "rid", "minus"}
-NEGATIONS = {"dont", "not", "without"}
+NEGATIONS = {"dont", "not", "without"}            # "I don't need milk" -> remove milk
 CLEAR_WORDS = {"clear", "empty", "wipe"}
 ALL_WORDS = {"everything", "all"}
+# No bare "list" here: with the microphone open, a stray "list" must not trigger a reading.
 READ_WORDS = {"what", "whats", "read", "repeat", "tell", "items"}
-CATALOG_WORDS = {"can", "available", "options", "sell"}
+CATALOG_WORDS = {"can", "available", "options", "sell"}   # "what can I add?"
 UNDO_WORDS = {"undo", "oops", "back"}
 YES_WORDS = {"yes", "yeah", "yep", "sure", "okay", "ok", "confirm", "correct"}
 NO_WORDS = {"no", "nope", "cancel", "stop", "never", "keep"}
 HELP_WORDS = {"help", "how", "commands"}
+# Words that carry no meaning here; they are in the grammar so Vosk does not force them
+# into an item name.
 FILLER = {"please", "a", "an", "some", "the", "to", "my", "of", "you", "i", "me", "would",
           "like", "on", "onto", "off", "from", "for", "and", "also", "too", "with", "another",
           "more", "is", "are", "it", "that", "this",
           "in", "do", "does", "have", "there", "out", "now", "mind", "thanks", "thank", "up",
           "go", "again", "start", "over", "hey", "um", "uh", "be", "will", "just", "list"}
 
+# Quantities: "add 3 water", "add three bottles of water". Typed digits work too.
 NUMBERS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
            "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "fifteen": 15,
            "twenty": 20}
 MAX_QUANTITY = 20
+# Words allowed between a number and its item: "three BOTTLES OF water".
 UNIT_WORDS = {"bottle", "bottles", "bag", "bags", "box", "boxes", "can", "cans", "jar", "jars",
               "pack", "packs", "packet", "packets", "carton", "cartons", "of", "more", "extra"}
+# Sound exactly like numbers ("two" / "to"). They are kept out of what the recognizer listens
+# for, so it always writes the number; a stray "two" before a non-item is ignored anyway.
 HOMOPHONES = {"to", "too", "for"}
 
 COMMAND_WORDS = (ADD_WORDS | REMOVE_WORDS | NEGATIONS | CLEAR_WORDS | ALL_WORDS | READ_WORDS
@@ -55,17 +64,24 @@ HELP_TEXT = ("Say add, then an item, like: add chips, or add 3 water. Something 
              "too: I will ask before adding it. You can also say remove milk, what's on my "
              "list, what can I add, undo, or clear the list.")
 
-PENDING_CLEAR_S = 20.0
-HISTORY_LEN = 20
-SESSION_IDLE_S = 60.0
+PENDING_CLEAR_S = 20.0   # how long "Clear the whole list?" waits for a yes
+HISTORY_LEN = 20         # how many changes "undo" can take back
+SESSION_IDLE_S = 60.0    # a listening session with no audio for this long is dropped
 
 
 def words_of(text: str) -> list[str]:
+    """Lower-case words with apostrophes and hyphens folded: "Lay's Coca-Cola" -> lays coca cola."""
     text = text.lower().replace("'", "").replace("’", "").replace("-", " ")
     return re.findall(r"\[unk\]|[a-z0-9]+", text)
 
 
 def build_phrases(known: dict[str, str], aliases: dict[str, list[str]]) -> dict[tuple[str, ...], str]:
+    """Every way to say every item, as word tuples: ("tomato", "sauce") -> "tomato_sauce".
+
+    known:   item id -> spoken name (the catalog's addable items, without the hand).
+    aliases: class id -> extra names (from config/voice_aliases.yaml).
+    The id and the spoken name always count; aliases are added on top.
+    """
     phrases: dict[tuple[str, ...], str] = {}
     for cls, spoken in known.items():
         for name in [cls.replace("_", " "), spoken, *aliases.get(cls, [])]:
@@ -81,6 +97,7 @@ def build_phrases(known: dict[str, str], aliases: dict[str, list[str]]) -> dict[
 
 
 def load_aliases(path: Path, known: dict[str, str]) -> dict[str, list[str]]:
+    """Read config/voice_aliases.yaml. A missing file just means no extra names."""
     if not path.exists():
         log.warning("voice aliases file %s not found; only the item names will work", path)
         return {}
@@ -95,6 +112,8 @@ def load_aliases(path: Path, known: dict[str, str]) -> dict[str, list[str]]:
     return out
 
 
+# --------------------------------------------------------------------------- parsing
+
 @dataclass
 class Command:
     action: str
@@ -107,21 +126,28 @@ class Command:
 
 
 def number_of(word: str) -> int | None:
+    """ "three" or "3" -> 3; anything else -> None."""
     if word.isdigit():
         return int(word)
     return NUMBERS.get(word)
 
 
 def parse(text: str, phrases: dict[tuple[str, ...], str]) -> Command:
+    """Turn a sentence into a ``Command``.
+
+    Item names are found first, longest match wins, so "lays chips" is the Lay's item and
+    not "chips". A number counts for the item right after it ("3 water", "three bottles of
+    water"). The remaining words decide the action.
+    """
     tokens = words_of(text)
     longest = max((len(p) for p in phrases), default=1)
     items: list[str] = []
     counts: list[int] = []
     rest: list[str] = []
     settled = 0
-    quantity: int | None = None
+    quantity: int | None = None   # a number waiting for its item
     new_names: list[tuple[str, int]] = []
-    run: list[str] = []
+    run: list[str] = []           # unknown words in a row: maybe a new item's name
     run_qty: int | None = None
 
     def clamp(q: int | None) -> int:
@@ -139,6 +165,8 @@ def parse(text: str, phrases: dict[tuple[str, ...], str]) -> Command:
             cls = phrases.get(tuple(tokens[i:i + n]))
             if cls:
                 if run:
+                    # "almond milk": the unknown word describes this item, so the whole
+                    # thing is one new name.
                     run.extend(tokens[i:i + n])
                     close_run()
                 else:
@@ -156,7 +184,7 @@ def parse(text: str, phrases: dict[tuple[str, ...], str]) -> Command:
                 close_run()
                 quantity = number_of(word)
             elif quantity is not None and word in UNIT_WORDS:
-                pass
+                pass   # "three bottles of ...": keep waiting for the item
             elif word not in COMMAND_WORDS and word not in FILLER and word != UNK:
                 if not run:
                     run_qty, quantity = quantity, None
@@ -164,7 +192,7 @@ def parse(text: str, phrases: dict[tuple[str, ...], str]) -> Command:
                 rest.append(word)
             else:
                 close_run()
-                quantity = None
+                quantity = None   # "two my list": the number belonged to nothing
                 rest.append(word)
     close_run()
 
@@ -189,31 +217,37 @@ def parse(text: str, phrases: dict[tuple[str, ...], str]) -> Command:
     elif words & (REMOVE_WORDS | NEGATIONS) or (items and words & CLEAR_WORDS):
         cmd.action = "remove"
     elif words & ADD_WORDS or items:
-        cmd.action = "add"
+        cmd.action = "add"   # an item on its own ("chips") means add it
     return cmd
 
 
 def join_words(names: list[str]) -> str:
+    """["a"] -> "a";  ["a", "b"] -> "a and b";  ["a", "b", "c"] -> "a, b, and c"."""
     if len(names) <= 2:
         return " and ".join(names)
     return ", ".join(names[:-1]) + ", and " + names[-1]
 
 
 def amount(n: int, name: str) -> str:
+    """ "water" for one, "3 water" for three."""
     return name if n == 1 else f"{n} {name}"
 
 
 def count_phrase(n: int) -> str:
+    """How many items, as a short sentence: "Your list is empty." / "3 items on your list." """
     if n == 0:
         return "Your list is empty."
     return f"{n} item{'s' if n != 1 else ''} on your list."
 
 
+# --------------------------------------------------------------------------- the assistant
+
 class VoiceUnavailable(RuntimeError):
-    pass
+    """Speech recognition cannot run (no model downloaded, still loading, or Vosk missing)."""
 
 
 class VoiceAssistant:
+
     def __init__(self, items, aliases: dict[str, list[str]],
                  list_op: Callable[[str, str], str], page_data: Callable[[], tuple]):
         self.items = items
@@ -224,16 +258,19 @@ class VoiceAssistant:
         self.list_op = list_op
         self.page_data = page_data
         self.recognizer: SpeechRecognizer | None = None
-        self.checker: SentenceChecker | None = None
+        self.checker: SentenceChecker | None = None   # Whisper, for new item names
         self.status = "Voice commands are not set up. Run: slr voice download-model."
-        self.history: list[tuple[str, list[str]]] = []
+        self.history: list[tuple[str, list[str]]] = []   # ("add" | "remove" | "clear", ids)
+        # A yes/no question waiting for its answer: (kind, time asked, data), kind "clear"
+        # ("Remove all items?") or "new" ("Add kombucha as a new item?").
         self.pending: tuple[str, float, object] | None = None
-        self.sessions: dict[str, VoiceSession] = {}
-        self._lock = threading.Lock()
+        self.sessions: dict[str, VoiceSession] = {}      # live listening, by session id
+        self._lock = threading.Lock()                    # one command at a time
 
         self.refresh_names()
 
     def refresh_names(self) -> None:
+        """Re-read item names (and the words the recognizer listens for) if they changed."""
         if isinstance(self.items, dict):
             known, aliases = dict(self.items), {}
         else:
@@ -250,13 +287,17 @@ class VoiceAssistant:
         if self.recognizer is not None:
             self.recognizer.set_vocabulary(self.vocabulary())
 
+    # ---------------------------------------------------------------- speech -> text
+
     def vocabulary(self) -> set[str]:
+        """Every word a command can contain: the recognizer listens for exactly these."""
         words = set(COMMAND_WORDS | FILLER | UNIT_WORDS) | set(NUMBERS)
         for phrase in self.phrases:
             words.update(phrase)
         return words - HOMOPHONES
 
     def load_recognizer(self, model_dir: Path) -> None:
+        """Load the Vosk model (about a second). Safe to run in a background thread."""
         if not model_dir.exists():
             self.status = ("Voice commands are not set up: the speech model is missing. "
                            "Run: slr voice download-model.")
@@ -265,16 +306,21 @@ class VoiceAssistant:
         self.status = "Speech recognition is still starting. Try again in a moment."
         try:
             self.recognizer = SpeechRecognizer(model_dir, self.vocabulary())
-        except Exception as e:
+        except Exception as e:   # vosk not installed, damaged model, ...
             self.status = "Voice commands are not working on this laptop. Please type a command."
             log.warning("voice: could not load the speech model: %s", e)
             return
         log.info("voice commands ready (%d words)", len(self.recognizer.words))
 
     def load_checker(self, cfg) -> None:
+        """Load Whisper for new item names (a few seconds). Safe in a background thread.
+
+        Without it, voice still handles every known item; a new one gets "I didn't recognise
+        that item" and can be typed on the page instead.
+        """
         try:
             self.checker = SentenceChecker.load(cfg)
-        except Exception as e:
+        except Exception as e:   # not installed, not downloaded, no GPU libraries, ...
             log.warning("voice: new items by voice are off (Whisper did not load: %s). "
                         "Run `slr voice download-model` to enable them.", e)
             return
@@ -282,9 +328,12 @@ class VoiceAssistant:
                  self.checker.model_name, self.checker.device)
 
     def transcribe(self, pcm: bytes, rate: int = 16000) -> str:
+        """Raw 16-bit mono audio -> text. Raises VoiceUnavailable with a speakable reason."""
         if self.recognizer is None:
             raise VoiceUnavailable(self.status)
         return self.recognizer.transcribe(pcm, rate)
+
+    # ---------------------------------------------------------------- text -> list edits
 
     def _name(self, cls: str) -> str:
         return self.known.get(cls, cls.replace("_", " "))
@@ -297,6 +346,7 @@ class VoiceAssistant:
         del self.history[:-HISTORY_LEN]
 
     def _suggest(self, leftover: list[str]) -> str:
+        """ "Did you mean chips?" for a word that sounds close to an item name, else ""."""
         if not leftover:
             return ""
         spoken = {" ".join(p): cls for p, cls in self.phrases.items()}
@@ -304,9 +354,15 @@ class VoiceAssistant:
         return f" Did you mean {self._name(spoken[guess[0]])}?" if guess else ""
 
     def can_create(self) -> bool:
+        """True when unknown names can become new items (a real catalog is attached)."""
         return not isinstance(self.items, dict)
 
     def offer_new(self, names: list[tuple[str, int]]) -> str:
+        """Ask before creating new items; a yes adds them (see ``_handle``).
+
+        A name that is a near-miss of a known item ("chipz") gets "Did you mean chips?"
+        instead: a typo should not quietly become a product.
+        """
         spoken = {" ".join(p): cls for p, cls in self.phrases.items()}
         offer, notes = [], []
         for name, n in names:
@@ -325,26 +381,28 @@ class VoiceAssistant:
         return " ".join(notes)
 
     def _add_new(self, names: list[tuple[str, int]]) -> tuple[bool, str]:
+        """The shopper said yes: create the items (exactly like typing them on the page)."""
         added, problems = [], []
         for name, n in names:
             ids: list[str] = []
             for _ in range(n):
                 try:
                     self.list_op("add", name)
-                except Exception as e:
+                except Exception as e:   # e.g. a name with no letters
                     problems.append(str(e))
                     break
                 ids.append(self.page_data()[0][-1].name)
             if ids:
                 self._remember("add", ids)
                 added.append(amount(len(ids), name))
-        self.refresh_names()
+        self.refresh_names()   # the new name can be said from now on
         parts = [f"Added {join_words(added)} as a new item{'s' if len(added) > 1 else ''}."] if added else []
         parts += problems
         parts.append(count_phrase(self._count()))
         return bool(added), " ".join(parts)
 
     def _not_understood(self, cmd: Command, verb: str) -> str:
+        """The reply when an add or remove names no item we know."""
         if cmd.leftover:
             return (f"I don't know {' '.join(cmd.leftover)}.{self._suggest(cmd.leftover)} "
                     "Say: what can I add, to hear every item.")
@@ -353,6 +411,7 @@ class VoiceAssistant:
         return f"{verb.capitalize()} what? Say {verb}, then the item, like: {verb} chips."
 
     def handle(self, text: str) -> tuple[bool, str]:
+        """Carry out one sentence. Returns (ok, reply to speak and show)."""
         with self._lock:
             self.refresh_names()
             return self._handle(text)
@@ -363,7 +422,7 @@ class VoiceAssistant:
         cmd = parse(text, self.phrases)
         pending = self.pending
         if pending and time.monotonic() - pending[1] >= PENDING_CLEAR_S:
-            pending = None
+            pending = None   # asked too long ago
         self.pending = None
 
         if cmd.action == "yes":
@@ -399,12 +458,13 @@ class VoiceAssistant:
         return False, "Sorry, I didn't understand. Say help to hear what you can say."
 
     def _add_one(self, cls: str, n: int = 1) -> str | None:
+        """Add ``n`` of an item as one undo step. Returns an error to speak, or None."""
         done: list[str] = []
         error = None
         for _ in range(n):
             try:
                 self.list_op("add", cls)
-            except Exception as e:
+            except Exception as e:   # ListError: spoken as is
                 error = str(e)
                 break
             done.append(cls)
@@ -413,6 +473,7 @@ class VoiceAssistant:
         return error
 
     def _remove_one(self, cls: str, n: int = 1) -> int:
+        """Remove up to ``n`` of an item as one undo step. Returns how many were removed."""
         done: list[str] = []
         for _ in range(n):
             if cls not in [it.name for it in self.page_data()[0]]:
@@ -427,6 +488,7 @@ class VoiceAssistant:
         return len(done)
 
     def _take_back(self, cls: str, n: int) -> None:
+        """Remove an add that turned out to be misheard, and forget it for undo."""
         for _ in range(n):
             try:
                 self.list_op("remove", cls)
@@ -443,6 +505,7 @@ class VoiceAssistant:
                 "not on your list.")
 
     def _grouped(self, ids: list[str]) -> list[str]:
+        """["water", "water", "chips"] -> ["2 water", "chips"], in first-seen order."""
         counts: dict[str, int] = {}
         for cls in ids:
             counts[cls] = counts.get(cls, 0) + 1
@@ -451,7 +514,7 @@ class VoiceAssistant:
     def _add(self, cmd: Command) -> tuple[bool, str]:
         if not cmd.items and cmd.new_names:
             message = self.offer_new(cmd.new_names)
-            return self.pending is not None, message
+            return self.pending is not None, message   # ok = a question was asked
         if not cmd.items:
             return False, self._not_understood(cmd, "add")
         added, problems = [], []
@@ -495,6 +558,7 @@ class VoiceAssistant:
         return True, "Removed every item. Say undo to put them back."
 
     def _read(self) -> str:
+        """The whole list, grouped: "You have 5 items: 3 water, chips, and milk." """
         items = self.page_data()[0]
         if not items:
             return "Your list is empty. Say add, then an item."
@@ -515,19 +579,23 @@ class VoiceAssistant:
                 try:
                     self.list_op("remove", cls)
                 except Exception:
-                    pass
+                    pass   # already removed some other way
             return True, f"Took {names} off your list. {count_phrase(self._count())}"
-        for cls in ids:
+        for cls in ids:   # "remove" and "clear": add the items back
             self.list_op("add", cls)
         if action == "clear":
             return True, f"Put back all {len(ids)} items. {count_phrase(self._count())}"
         return True, f"Put {names} back on your list. {count_phrase(self._count())}"
 
+    # ---------------------------------------------------------------- live listening
+
     def open_session(self, rate: int = 16000) -> str:
+        """Start a live listening session; returns its id. Raises VoiceUnavailable."""
         if self.recognizer is None:
             raise VoiceUnavailable(self.status)
         with self._lock:
-            self.refresh_names()
+            self.refresh_names()   # the session listens for today's item names
+            # Forget sessions whose page went away without saying goodbye.
             now = time.monotonic()
             for sid in [s for s, v in self.sessions.items() if now - v.last_used > SESSION_IDLE_S]:
                 del self.sessions[sid]
@@ -536,6 +604,7 @@ class VoiceAssistant:
             return sid
 
     def session(self, sid: str) -> VoiceSession:
+        """The open session with this id. Raises VoiceUnavailable if it has ended."""
         with self._lock:
             s = self.sessions.get(sid)
         if s is None:
@@ -543,6 +612,7 @@ class VoiceAssistant:
         return s
 
     def close_session(self, sid: str) -> tuple[list[dict], str]:
+        """Finish a session: (last events, the whole list read back)."""
         s = self.session(sid)
         with self._lock:
             self.sessions.pop(sid, None)
@@ -550,17 +620,19 @@ class VoiceAssistant:
 
 
 class VoiceSession:
-    MAX_SENTENCE_BYTES = 16000 * 2 * 30
+
+    MAX_SENTENCE_BYTES = 16000 * 2 * 30   # keep at most 30 s of one sentence's audio
 
     def __init__(self, assistant: VoiceAssistant, rate: int):
         self.a = assistant
         self.rate = rate
         self.rec = assistant.recognizer.stream(rate)
         self.grammar = getattr(assistant.recognizer, "grammar", None)
-        self.audio = bytearray()
-        self.done = 0
-        self.commits: list[tuple[str, int]] = []
-        self.heard_any = False
+        self.audio = bytearray()    # the current sentence, for Whisper
+        self.done = 0               # items of the current sentence already applied
+        self.commits: list[tuple[str, int]] = []   # (id, count) added during this sentence
+        self.heard_any = False      # heard at least one command this session
+        # What the current sentence did, spoken at the pause.
         self.added: list[str] = []
         self.removed: list[str] = []
         self.other: list[str] = []
@@ -568,15 +640,17 @@ class VoiceSession:
         self._lock = threading.Lock()
 
     def feed(self, pcm: bytes) -> list[dict]:
+        """Take the next piece of audio; return what happened because of it."""
         with self._lock:
             self.last_used = time.monotonic()
             if len(self.audio) < self.MAX_SENTENCE_BYTES * self.rate // 16000:
                 self.audio += pcm
-            if self.rec.AcceptWaveform(pcm):
+            if self.rec.AcceptWaveform(pcm):   # True = the shopper paused: sentence is final
                 return self._sentence(json.loads(self.rec.Result()).get("text", ""), final=True)
             return self._sentence(json.loads(self.rec.PartialResult()).get("partial", ""), final=False)
 
     def finish(self) -> tuple[list[dict], str]:
+        """The button was pressed again: finish the last sentence and read the list back."""
         with self._lock:
             events = self._sentence(json.loads(self.rec.FinalResult()).get("text", ""), final=True)
             if not self.heard_any:
@@ -585,6 +659,7 @@ class VoiceSession:
                 return events, self.a._read()
 
     def _second_opinion(self, cmd: Command) -> Command | None:
+        """Whisper's reading of the sentence that just ended, when it could matter."""
         checker = self.a.checker
         if checker is None or not (cmd.action in ("add", "remove") or cmd.unheard):
             return None
@@ -597,11 +672,12 @@ class VoiceSession:
         return parse(fix_dictation(text), self.a.phrases) if text else None
 
     def _sentence(self, text: str, final: bool) -> list[dict]:
+        """Act on the newest guess of the current sentence."""
         a = self.a
         cmd = parse(text, a.phrases)
-        check = self._second_opinion(cmd) if final else None
+        check = self._second_opinion(cmd) if final else None   # outside the lock: ~0.2 s
         with a._lock:
-            cmd = parse(text, a.phrases)
+            cmd = parse(text, a.phrases)   # names may have changed meanwhile
             events: list[dict] = []
             if check is not None and check.action in ("add", "remove") and (
                     check.new_names or cmd.unheard):
@@ -609,7 +685,7 @@ class VoiceSession:
             elif cmd.action in ("add", "remove"):
                 ready = len(cmd.items) if final else cmd.settled
                 if cmd.unheard and a.checker is not None and not final:
-                    ready = self.done
+                    ready = self.done   # an unknown word: wait for the whole sentence
                 for cls, n in zip(cmd.items[self.done:ready], cmd.counts[self.done:ready]):
                     event = self._item(cmd.action, cls, n)
                     events.append(event)
@@ -617,13 +693,14 @@ class VoiceSession:
                         self.commits.append((cls, n))
                 self.done = max(self.done, ready)
                 if final:
-                    a.pending = None
+                    a.pending = None   # a "yes" after this must not answer an old question
                     if not cmd.items:
                         self.heard_any = True
                         self.other.append(a._not_understood(cmd, cmd.action))
             elif final and cmd.action != "unknown":
                 self.heard_any = True
                 self.other.append(a._handle(text)[1])
+            # "unknown" sentences are usually background noise: ignore them while listening.
             if final:
                 self.done = 0
                 self.commits = []
@@ -635,16 +712,17 @@ class VoiceSession:
             return events
 
     def _use_second_opinion(self, cmd: Command, check: Command) -> list[dict]:
+        """Apply Whisper's reading: its items, its new names, and take back Vosk's mistakes."""
         a = self.a
         events: list[dict] = []
-        pending = list(self.commits)
+        pending = list(self.commits)       # what Vosk already added this sentence
         for cls, n in zip(check.items, check.counts):
             same = next((c for c in pending if c[0] == cls), None)
             if same is not None and check.action == "add":
-                pending.remove(same)
+                pending.remove(same)       # already on the list
                 continue
             events.append(self._item(check.action, cls, n))
-        for cls, n in pending:
+        for cls, n in pending:             # Vosk added it, Whisper did not hear it
             a._take_back(cls, n)
             label = amount(n, a._name(cls))
             if label in self.added:
@@ -664,6 +742,7 @@ class VoiceSession:
         return events
 
     def _update_grammar(self) -> None:
+        """After a new item was created, listen for its name from the next sentence on."""
         grammar = getattr(self.a.recognizer, "grammar", None)
         if grammar and grammar != self.grammar and hasattr(self.rec, "SetGrammar"):
             self.rec.SetGrammar(grammar)
@@ -686,6 +765,7 @@ class VoiceSession:
         return {"kind": "item", "action": action, "item": cls, "count": n, "ok": ok, "message": msg}
 
     def _confirmation(self) -> str:
+        """What the sentence that just ended did, in one short spoken line; then forget it."""
         parts = []
         if self.added:
             parts.append(f"Added {join_words(self.added)}.")
@@ -696,17 +776,27 @@ class VoiceSession:
         return " ".join(parts)
 
 
-class SpeechRecognizer:
-    def __init__(self, model_dir: Path, vocabulary: Iterable[str]):
-        import vosk
+# --------------------------------------------------------------------------- Vosk
 
-        vosk.SetLogLevel(-1)
+class SpeechRecognizer:
+    """Offline speech to text with Vosk, limited to a fixed set of words.
+
+    model_dir:  the unpacked Vosk model folder.
+    vocabulary: the words to listen for; words the model has never heard of are dropped
+                with a warning (Vosk cannot recognise a word that is not in its dictionary).
+    """
+
+    def __init__(self, model_dir: Path, vocabulary: Iterable[str]):
+        import vosk  # imported here so the rest of the server works without it
+
+        vosk.SetLogLevel(-1)   # Vosk is very chatty on stderr
         self._vosk = vosk
         self.model = vosk.Model(str(model_dir))
         self._warned: set[str] = set()
         self.set_vocabulary(vocabulary)
 
     def set_vocabulary(self, vocabulary: Iterable[str]) -> None:
+        """Listen for these words from the next recognizer on (a new item was added)."""
         words = sorted(set(vocabulary))
         missing = [w for w in words if self.model.vosk_model_find_word(w) < 0]
         new = [w for w in missing if w not in self._warned]
@@ -719,15 +809,19 @@ class SpeechRecognizer:
         self.grammar = json.dumps(self.words + [UNK])
 
     def transcribe(self, pcm: bytes, rate: int = 16000) -> str:
+        """16-bit little-endian mono audio at ``rate`` samples per second -> lower-case text."""
+        # A fresh recognizer per request: they are cheap, and requests may run in parallel.
         rec = self.stream(rate)
         rec.AcceptWaveform(pcm)
         return json.loads(rec.FinalResult()).get("text", "")
 
     def stream(self, rate: int = 16000):
+        """A Vosk recognizer to feed audio piece by piece (see ``VoiceSession``)."""
         return self._vosk.KaldiRecognizer(self.model, rate, self.grammar)
 
 
 def fix_dictation(text: str) -> str:
+    """Whisper sometimes writes "at" or "ad" for a leading "add" ("At a jar of Nutella")."""
     words = text.strip().split(maxsplit=1)
     if words and words[0].lower().strip(".,!?") in ("at", "ad", "adde"):
         return "add " + (words[1] if len(words) > 1 else "")
@@ -735,14 +829,25 @@ def fix_dictation(text: str) -> str:
 
 
 class SentenceChecker:
+    """Whisper (faster-whisper) for one finished sentence at a time, fully offline.
+
+    On the laptop GPU the small English model takes about 0.2 s per sentence; without a GPU
+    the base model takes about 1.2 s. It only runs at a pause, never while streaming.
+    """
+
     def __init__(self, model, model_name: str, device: str):
         self.model = model
         self.model_name = model_name
         self.device = device
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()   # one sentence at a time
 
     @classmethod
     def load(cls, cfg) -> SentenceChecker:
+        """Load the configured model from ``voice.whisper_dir`` (no network access).
+
+        With ``whisper_device: auto`` the GPU is tried first and the CPU model is used if
+        the GPU libraries are missing.
+        """
         v = cfg.voice
         if v.whisper_device in ("auto", "cuda"):
             try:
@@ -759,6 +864,8 @@ class SentenceChecker:
             import ctranslate2
             if ctranslate2.get_cuda_device_count() == 0:
                 raise RuntimeError("no CUDA device")
+            # ctranslate2 needs cuBLAS/cuDNN. PyTorch ships them and loads them on import
+            # (the server imports it anyway for the camera models).
             import torch  # noqa: F401
         from faster_whisper import WhisperModel
 
@@ -768,10 +875,11 @@ class SentenceChecker:
                              compute_type="float16" if device == "cuda" else "int8",
                              download_root=str(cfg.path(v.whisper_dir)), local_files_only=True)
         checker = cls(model, name, device)
-        checker.transcribe(b"\0\0" * 16000, 16000)
+        checker.transcribe(b"\0\0" * 16000, 16000)   # warm up (and fail here, not mid-sentence)
         return checker
 
     def transcribe(self, pcm: bytes, rate: int = 16000) -> str:
+        """16-bit mono audio -> text ("" for under 0.2 s of audio)."""
         import numpy as np
 
         audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
@@ -786,8 +894,16 @@ class SentenceChecker:
             return " ".join(s.text.strip() for s in segments).strip()
 
 
+# --------------------------------------------------------------------------- setup
+
 def build_voice(cfg, items, list_op: Callable[[str, str], str],
                 page_data: Callable[[], tuple], background: bool = True) -> VoiceAssistant:
+    """Create the assistant and start loading the speech model.
+
+    cfg: the ServerConfig. items: the item ``Catalog`` (or an id -> spoken dict).
+    background=True loads the model in a thread so startup is not delayed; until it is ready,
+    voice requests get "still starting" as their reply.
+    """
     known = items if isinstance(items, dict) else items.item_map()
     aliases = load_aliases(cfg.path(cfg.voice.aliases_file), known)
     assistant = VoiceAssistant(items, aliases, list_op, page_data)
@@ -809,6 +925,7 @@ def build_voice(cfg, items, list_op: Callable[[str, str], str],
 
 
 def download_whisper(cfg) -> Path:
+    """Download the Whisper models for new item names (both the GPU and the CPU one)."""
     from faster_whisper import WhisperModel
 
     root = cfg.path(cfg.voice.whisper_dir)
@@ -819,6 +936,7 @@ def download_whisper(cfg) -> Path:
 
 
 def download_model(cfg) -> Path:
+    """Download and unpack the Vosk model once (``slr voice download-model``, needs internet)."""
     dest = cfg.path(cfg.voice.model_dir)
     if dest.exists():
         return dest
@@ -829,6 +947,7 @@ def download_model(cfg) -> Path:
         urllib.request.urlretrieve(cfg.voice.model_url, archive)
         with zipfile.ZipFile(archive) as z:
             z.extractall(tmp)
+        # The zip holds one top-level folder; move it to the configured name.
         folders = [p for p in Path(tmp).iterdir() if p.is_dir()]
         if len(folders) != 1:
             raise RuntimeError(f"unexpected layout in {cfg.voice.model_url}")
